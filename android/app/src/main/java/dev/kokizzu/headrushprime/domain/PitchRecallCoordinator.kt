@@ -1,0 +1,125 @@
+package dev.kokizzu.headrushprime.domain
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class ScenePosition(val scene: Int, val state: SceneSide, val rigId: String)
+
+interface MidiCommandTransport {
+    val connected: Boolean
+    suspend fun sendControlChange(controller: Int, value: Int): Boolean
+}
+
+interface SceneStateReader {
+    suspend fun currentRigId(): String?
+    suspend fun lastScenePosition(): ScenePosition?
+}
+
+enum class RecallStatus { CONFIRMED, SENT, NEEDS_CALIBRATION, DISCONNECTED }
+
+data class RecallResult(
+    val target: RecallTarget,
+    val status: RecallStatus,
+    val message: String,
+    val commandsSent: Int,
+)
+
+/** Serializes scene recalls and confirms them only from live readback for the same rig. */
+class PitchRecallCoordinator(
+    private val midi: MidiCommandTransport,
+    private val reader: SceneStateReader?,
+    private val pollAttempts: Int = 5,
+    private val pollDelayMillis: Long = 100,
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+) {
+    private val mutex = Mutex()
+
+    suspend fun recall(note: Note, playingRoot: Note): RecallResult = mutex.withLock {
+        val target = recallTarget(note, playingRoot)
+        if (!midi.connected) {
+            return@withLock RecallResult(target, RecallStatus.DISCONNECTED, "MIDI is disconnected", 0)
+        }
+        val stateReader = reader
+            ?: return@withLock RecallResult(
+                target,
+                RecallStatus.NEEDS_CALIBRATION,
+                "Scene feedback is unavailable; live recall is not calibrated",
+                0,
+            )
+        val rigId = stateReader.currentRigId()
+            ?: return@withLock RecallResult(
+                target,
+                RecallStatus.NEEDS_CALIBRATION,
+                "The active rig identity could not be read",
+                0,
+            )
+        if (rigId.isBlank()) {
+            return@withLock RecallResult(target, RecallStatus.NEEDS_CALIBRATION, "The rig has no stable identity", 0)
+        }
+
+        var sent = 0
+        suspend fun activate(scene: Int, side: SceneSide): RecallStatus {
+            var before = stateReader.lastScenePosition()
+            val alreadyActive = before
+            if (alreadyActive?.rigId != rigId && alreadyActive != null) return RecallStatus.NEEDS_CALIBRATION
+            if (alreadyActive?.scene == scene && alreadyActive.state == side) return RecallStatus.CONFIRMED
+
+            repeat(2) {
+                if (!midi.connected || stateReader.currentRigId() != rigId) return RecallStatus.DISCONNECTED
+                if (!midi.sendControlChange(controller = 20 + scene, value = 127)) {
+                    return RecallStatus.DISCONNECTED
+                }
+                sent++
+                val observed = awaitPosition(stateReader, rigId, before)
+                    ?: return if (stateReader.currentRigId() == rigId) RecallStatus.SENT
+                    else RecallStatus.DISCONNECTED
+                if (observed.scene == scene && observed.state == side) return RecallStatus.CONFIRMED
+                // A second activation is permitted only after readback proves the same scene
+                // is on its other side. Any other observation stops the sequence.
+                if (observed.scene != scene) return RecallStatus.NEEDS_CALIBRATION
+                before = observed
+            }
+            return RecallStatus.NEEDS_CALIBRATION
+        }
+
+        if (target.scene != 3 || target.side != SceneSide.B) {
+            when (activate(scene = 3, side = SceneSide.B)) {
+                RecallStatus.CONFIRMED -> Unit
+                RecallStatus.SENT -> return@withLock RecallResult(
+                    target, RecallStatus.SENT, "Neutral scene was sent; readback is unavailable", sent,
+                )
+                RecallStatus.DISCONNECTED -> return@withLock RecallResult(
+                    target, RecallStatus.DISCONNECTED, "Connection changed during recall", sent,
+                )
+                RecallStatus.NEEDS_CALIBRATION -> return@withLock RecallResult(
+                    target, RecallStatus.NEEDS_CALIBRATION, "Could not confirm neutral G; stopped before target scene", sent,
+                )
+            }
+        }
+
+        val status = activate(target.scene, target.side)
+        val message = when (status) {
+            RecallStatus.CONFIRMED -> "${note.label} confirmed · Scene ${target.scene}${target.side.label}"
+            RecallStatus.SENT -> "MIDI sent; the target state was not confirmed"
+            RecallStatus.NEEDS_CALIBRATION -> "Needs calibration · stopped after an unexpected scene state"
+            RecallStatus.DISCONNECTED -> "Connection changed during recall"
+        }
+        RecallResult(target, status, message, sent)
+    }
+
+    private suspend fun awaitPosition(
+        reader: SceneStateReader,
+        rigId: String,
+        previous: ScenePosition?,
+    ): ScenePosition? {
+        repeat(pollAttempts.coerceAtLeast(1)) { index ->
+            if (reader.currentRigId() != rigId) return null
+            reader.lastScenePosition()?.let { position ->
+                if (position.rigId == rigId && position != previous) return position
+            }
+            if (index + 1 < pollAttempts) pause(pollDelayMillis)
+        }
+        return null
+    }
+}

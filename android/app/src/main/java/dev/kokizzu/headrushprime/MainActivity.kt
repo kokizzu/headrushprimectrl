@@ -1,0 +1,733 @@
+package dev.kokizzu.headrushprime
+
+import android.app.DatePickerDialog
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.kokizzu.headrushprime.data.PerformanceStore
+import dev.kokizzu.headrushprime.domain.AppPreferences
+import dev.kokizzu.headrushprime.domain.EffectSlot
+import dev.kokizzu.headrushprime.domain.EffectsSnapshot
+import dev.kokizzu.headrushprime.domain.Note
+import dev.kokizzu.headrushprime.domain.PerformanceActions
+import dev.kokizzu.headrushprime.domain.PerformanceState
+import dev.kokizzu.headrushprime.domain.PitchRecallCoordinator
+import dev.kokizzu.headrushprime.domain.ScenePosition
+import dev.kokizzu.headrushprime.domain.SceneSide
+import dev.kokizzu.headrushprime.domain.SceneStateReader
+import dev.kokizzu.headrushprime.domain.Setlist
+import dev.kokizzu.headrushprime.domain.SlotEvidence
+import dev.kokizzu.headrushprime.domain.SlotState
+import dev.kokizzu.headrushprime.domain.Song
+import dev.kokizzu.headrushprime.domain.demoEffectsSnapshot
+import dev.kokizzu.headrushprime.domain.demoPerformanceState
+import dev.kokizzu.headrushprime.domain.recallTarget
+import dev.kokizzu.headrushprime.midi.AndroidMidiController
+import dev.kokizzu.headrushprime.midi.MidiDeviceSummary
+import dev.kokizzu.headrushprime.remote.PrimeRemoteClient
+import dev.kokizzu.headrushprime.remote.PrimeWebRemote
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { PrimeControllerApp(this) }
+    }
+}
+
+private val Ink = Color(0xFF101318)
+private val Panel = Color(0xFF1A2028)
+private val PanelRaised = Color(0xFF242C36)
+private val Accent = Color(0xFF50C8B2)
+private val SoftText = Color(0xFFB6C1CD)
+
+@Composable
+private fun PrimeControllerApp(context: Context) {
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = Accent,
+        secondary = Color(0xFF7DA9E5),
+        background = Ink,
+        surface = Panel,
+        onPrimary = Ink,
+        onBackground = Color(0xFFF4F7FA),
+        onSurface = Color(0xFFF4F7FA),
+    )) {
+        val store = remember { PerformanceStore(context) }
+        var state by remember { mutableStateOf(store.load() ?: demoPerformanceState()) }
+        var effects by remember {
+            mutableStateOf(if (state.preferences.demoMode) demoEffectsSnapshot() else EffectsSnapshot())
+        }
+        var remoteClient by remember { mutableStateOf<PrimeRemoteClient?>(null) }
+        val midi = remember { AndroidMidiController(context.applicationContext) }
+        val demoPrime = remember { DemoPrime() }
+        val scope = rememberCoroutineScope()
+        var status by remember { mutableStateOf(if (state.preferences.demoMode) "DEMO · no pedal connected" else "Ready · connect MIDI or open HeadRush Remote") }
+        var midiDevices by remember { mutableStateOf(emptyList<MidiDeviceSummary>()) }
+        var settingsOpen by remember { mutableStateOf(false) }
+        var setlistEditor by remember { mutableStateOf<Setlist?>(null) }
+        var newSetlistOpen by remember { mutableStateOf(false) }
+        var deleteSetlistOpen by remember { mutableStateOf(false) }
+        var songEditor by remember { mutableStateOf<Song?>(null) }
+        var newSongOpen by remember { mutableStateOf(false) }
+        var songToDelete by remember { mutableStateOf<Song?>(null) }
+        var overwriteOpen by remember { mutableStateOf(false) }
+
+        LaunchedEffect(state) { withContext(Dispatchers.IO) { store.save(state) } }
+        DisposableEffect(midi) { onDispose { midi.close() } }
+
+        val activeSetlist = state.selectedSetlist
+        val selectedSong = state.selectedSong
+        val demoMode = state.preferences.demoMode
+
+        fun update(transform: (PerformanceState) -> PerformanceState) { state = transform(state) }
+        fun performanceTap(note: Note) {
+            scope.launch {
+                val result = if (demoMode) {
+                    PitchRecallCoordinator(demoPrime, demoPrime).recall(note, state.preferences.playingRoot)
+                } else {
+                    PitchRecallCoordinator(midi, remoteClient).recall(note, state.preferences.playingRoot)
+                }
+                status = result.message
+            }
+        }
+        fun selectSongAndRecall(song: Song) {
+            update { PerformanceActions.selectSong(it, song.id) }
+            performanceTap(song.roots.first())
+        }
+
+        Surface(Modifier.fillMaxSize(), color = Ink) {
+            Row(Modifier.fillMaxSize().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.width(236.dp).fillMaxHeight().background(Panel, RoundedCornerShape(12.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("SETLIST", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    SetlistPicker(
+                        setlists = state.setlists,
+                        selectedId = state.preferences.selectedSetlistId,
+                        onSelect = { id -> update { current -> PerformanceActions.selectSetlist(current, id) } },
+                        onNew = { newSetlistOpen = true },
+                        onEdit = { activeSetlist?.let { setlistEditor = it } },
+                        onDelete = { if (activeSetlist != null) deleteSetlistOpen = true },
+                    )
+                    HorizontalDivider(color = Color(0xFF39434F))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("SONGS", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        SmallButton("+ Add", enabled = activeSetlist != null) { newSongOpen = true }
+                    }
+                    if (activeSetlist == null) {
+                        Text("Create a setlist to add songs.", color = SoftText, fontSize = 13.sp)
+                    } else if (activeSetlist.songs.isEmpty()) {
+                        Text("This setlist is empty.", color = SoftText, fontSize = 13.sp)
+                    } else {
+                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            itemsIndexed(activeSetlist.songs, key = { _, song -> song.id }) { _, song ->
+                                SongRow(
+                                    song = song,
+                                    selected = song.id == state.selectedSongId,
+                                    onTap = { selectSongAndRecall(song) },
+                                    onEdit = { songEditor = song },
+                                    onDelete = { songToDelete = song },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(onClick = { settingsOpen = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Text("Device settings")
+                    }
+                }
+
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Prime Controller", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        if (demoMode) StatusChip("DEMO MODE", Color(0xFFFFC857))
+                        Text(status, color = SoftText, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Button(onClick = {
+                            runCatching { PrimeWebRemote.open(context, state.preferences.primeHost) }
+                                .onFailure { status = it.message ?: "Could not open HeadRush Remote" }
+                        }, modifier = Modifier.height(48.dp)) { Text("Open Web Editor") }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Playing root", color = SoftText, fontSize = 13.sp)
+                        NotePicker(state.preferences.playingRoot) { note ->
+                            update { PerformanceActions.updatePreferences(it, it.preferences.copy(playingRoot = note)) }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        selectedSong?.let { song ->
+                            Text(song.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            song.roots.forEachIndexed { index, root ->
+                                Button(onClick = { performanceTap(root) }, modifier = Modifier.height(48.dp), contentPadding = ButtonDefaults.ContentPadding) {
+                                    Text("${index + 1} · ${root.label}")
+                                }
+                            }
+                        } ?: Text("Select a song or target pad", color = SoftText, fontSize = 13.sp)
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        val pads = listOf(Note.D, Note.D_SHARP, Note.E, Note.F, Note.F_SHARP, Note.G, Note.G_SHARP, Note.A, Note.A_SHARP, Note.B, Note.C, Note.C_SHARP)
+                        pads.chunked(6).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                                row.forEach { note ->
+                                    val target = recallTarget(note, state.preferences.playingRoot)
+                                    Button(
+                                        onClick = { performanceTap(note) },
+                                        modifier = Modifier.weight(1f).height(62.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = if (selectedSong?.roots?.contains(note) == true) Color(0xFF315B58) else PanelRaised),
+                                        contentPadding = ButtonDefaults.ContentPadding,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(note.label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                            Text("${if (target.offset > 0) "+" else ""}${target.offset} · ${target.scene}${target.side.label}", color = SoftText, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = Color(0xFF39434F))
+                    Text("EFFECTS 1–14  ·  ${effects.rigName ?: if (demoMode) "Demo rig" else "not synced"}", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    effects.slots.chunked(7).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            row.forEach { slot ->
+                                EffectButton(slot, Modifier.weight(1f)) {
+                                    if (demoMode) {
+                                        effects = effects.copy(slots = effects.slots.map {
+                                            if (it.number == slot.number && it.state != SlotState.EMPTY) it.copy(
+                                                state = if (it.state == SlotState.ON) SlotState.OFF else SlotState.ON,
+                                                evidence = SlotEvidence.LAST_KNOWN,
+                                            ) else it
+                                        })
+                                        status = "Demo effect ${slot.number} toggled"
+                                    } else if (slot.state in listOf(SlotState.ON, SlotState.OFF) && slot.evidence == SlotEvidence.CONFIRMED) {
+                                        scope.launch {
+                                            status = if (midi.toggleEffect(slot.number)) "Effect ${slot.number} toggle sent · sync to confirm" else "MIDI output unavailable"
+                                            effects = effects.copy(slots = effects.slots.map { if (it.number == slot.number) it.copy(state = SlotState.UNKNOWN, evidence = SlotEvidence.UNKNOWN) else it })
+                                        }
+                                    } else {
+                                        status = "Slot ${slot.number} is unread; sync from HeadRush Remote before toggling"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = {
+                            if (demoMode) {
+                                effects = demoEffectsSnapshot()
+                                status = "Demo slots refreshed · last-known states"
+                            } else {
+                                val client = remoteClient
+                                if (client == null) {
+                                    effects = EffectsSnapshot()
+                                    status = "Connect the read-only Prime Remote API in Device settings before syncing"
+                                } else scope.launch {
+                                    status = "Reading effect slots from HeadRush Remote…"
+                                    runCatching { client.readEffects() }
+                                        .onSuccess { snapshot ->
+                                            effects = snapshot
+                                            status = "Synced ${snapshot.rigName} · ${snapshot.deviceName} · ${snapshot.firmware}"
+                                        }
+                                        .onFailure { error ->
+                                            effects = EffectsSnapshot()
+                                            status = "Effect sync failed: ${error.message ?: "unknown error"}"
+                                        }
+                                }
+                            }
+                        }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Sync effects 1–14") }
+                        Button(onClick = { overwriteOpen = true }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Overwrite scenes…") }
+                        Button(onClick = {
+                            status = "No validated scene backup is stored. Overwrite stays unavailable until live readback is supported."
+                        }, enabled = false, modifier = Modifier.weight(1f).height(48.dp)) { Text("Restore backup") }
+                    }
+                }
+            }
+        }
+
+        if (newSetlistOpen || setlistEditor != null) {
+            SetlistEditorDialog(
+                initial = setlistEditor,
+                onDismiss = { newSetlistOpen = false; setlistEditor = null },
+                onSave = { date, title ->
+                    update { current ->
+                        val editing = setlistEditor
+                        if (editing == null) PerformanceActions.createSetlist(current, date, title)
+                        else PerformanceActions.editSetlist(current, editing.id, date, title)
+                    }
+                    newSetlistOpen = false
+                    setlistEditor = null
+                },
+            )
+        }
+        if (deleteSetlistOpen && activeSetlist != null) {
+            AlertDialog(
+                onDismissRequest = { deleteSetlistOpen = false },
+                title = { Text("Delete setlist?") },
+                text = { Text("${activeSetlist.date} ${activeSetlist.title} and ${activeSetlist.songs.size} song entries will be removed from this tablet.") },
+                confirmButton = { Button(onClick = { update { PerformanceActions.deleteSetlist(it, activeSetlist.id) }; deleteSetlistOpen = false }) { Text("Delete") } },
+                dismissButton = { Button(onClick = { deleteSetlistOpen = false }) { Text("Cancel") } },
+            )
+        }
+        if (newSongOpen || songEditor != null) {
+            SongEditorDialog(
+                initial = songEditor,
+                onDismiss = { newSongOpen = false; songEditor = null },
+                onSave = { name, roots ->
+                    activeSetlist?.let { setlist ->
+                        update { current ->
+                            val editing = songEditor
+                            if (editing == null) PerformanceActions.addSong(current, setlist.id, name, roots)
+                            else PerformanceActions.editSong(current, setlist.id, editing.id, name, roots)
+                        }
+                    }
+                    newSongOpen = false
+                    songEditor = null
+                },
+            )
+        }
+        songToDelete?.let { song ->
+            AlertDialog(
+                onDismissRequest = { songToDelete = null },
+                title = { Text("Delete song?") },
+                text = { Text("Remove ${song.name} from ${activeSetlist?.title ?: "this setlist"}?") },
+                confirmButton = { Button(onClick = { activeSetlist?.let { list -> update { PerformanceActions.deleteSong(it, list.id, song.id) } }; songToDelete = null }) { Text("Delete") } },
+                dismissButton = { Button(onClick = { songToDelete = null }) { Text("Cancel") } },
+            )
+        }
+        if (settingsOpen) {
+            DeviceSettingsDialog(
+                preferences = state.preferences,
+                devices = midiDevices,
+                connectedName = midi.availableDevices().firstOrNull { it.id == state.preferences.selectedMidiDeviceId }?.name.takeIf { midi.connected },
+                remoteConnection = remoteClient?.let { "${it.connectedDeviceName} · ${it.connectedFirmware}" },
+                onRefresh = { midiDevices = midi.availableDevices() },
+                onConnect = { device, inputPort, outputPort ->
+                    scope.launch {
+                        midi.setChannel(state.preferences.midiChannel)
+                        val result = midi.connect(device.id, inputPort, outputPort)
+                        update { PerformanceActions.updatePreferences(it, it.preferences.copy(
+                            selectedMidiDeviceId = device.id,
+                            selectedMidiInputPort = inputPort,
+                            selectedMidiOutputPort = outputPort,
+                        )) }
+                        status = result.fold({ "MIDI connected · no performance commands sent" }, { "MIDI connect failed: ${it.message}" })
+                    }
+                },
+                onChange = { prefs ->
+                    midi.setChannel(prefs.midiChannel)
+                    val wasDemo = state.preferences.demoMode
+                    update { PerformanceActions.updatePreferences(it, prefs) }
+                    if (wasDemo && !prefs.demoMode) {
+                        effects = EffectsSnapshot()
+                        status = "Demo disabled · live rig state is unread"
+                    } else if (!wasDemo && prefs.demoMode) {
+                        effects = demoEffectsSnapshot()
+                        status = "DEMO · no pedal connected"
+                    }
+                },
+                onOpenEditor = {
+                    runCatching { PrimeWebRemote.open(context, state.preferences.primeHost) }
+                        .onFailure { status = it.message ?: "Could not open HeadRush Remote" }
+                },
+                onCheckEditor = { host ->
+                    scope.launch {
+                        val probe = PrimeWebRemote.check(host)
+                        status = probe.detail
+                    }
+                },
+                onConnectRemote = { host ->
+                    scope.launch {
+                        remoteClient?.disconnect()
+                        remoteClient = null
+                        effects = EffectsSnapshot()
+                        status = "Connecting to read-only HeadRush Remote API…"
+                        try {
+                            val client = PrimeRemoteClient(host)
+                            val connection = client.connect()
+                            remoteClient = client
+                            status = "Read-only API · ${connection.deviceName} ${connection.firmware} · ${connection.rigName}"
+                        } catch (error: Exception) {
+                            status = "Remote API connection failed: ${error.message ?: "unknown error"}"
+                        }
+                    }
+                },
+                onDisconnectRemote = {
+                    remoteClient?.disconnect()
+                    remoteClient = null
+                    effects = EffectsSnapshot()
+                    status = "HeadRush Remote disconnected · live effect state is unread"
+                },
+                onDismiss = { settingsOpen = false },
+            )
+        }
+        if (overwriteOpen) {
+            AlertDialog(
+                onDismissRequest = { overwriteOpen = false },
+                title = { Text("Scene overwrite · manual setup") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Automatic overwrite is locked until the app can read and back up both scene states from a verified full-size Prime. Use the official editor below to configure the first six switches.", color = SoftText)
+                        Text("For Playing root G, assign these pitch offsets:", fontWeight = FontWeight.SemiBold)
+                        listOf("1 · D −5 / D♯ −4", "2 · E −3 / F −2", "3 · F♯ −1 / G 0", "4 · G♯ +1 / A +2", "5 · A♯ +3 / B +4", "6 · C +5 / C♯ +6").forEach { Text(it, fontSize = 13.sp) }
+                        Text("Keep switches 7–8 and other effects unchanged. Back up the rig in HeadRush Remote before editing.", color = SoftText, fontSize = 12.sp)
+                    }
+                },
+                confirmButton = { Button(onClick = { overwriteOpen = false; runCatching { PrimeWebRemote.open(context, state.preferences.primeHost) }.onFailure { status = it.message ?: "Could not open editor" } }) { Text("Open Web Editor") } },
+                dismissButton = { Button(onClick = { overwriteOpen = false }) { Text("Close") } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SetlistPicker(
+    setlists: List<Setlist>,
+    selectedId: String?,
+    onSelect: (String) -> Unit,
+    onNew: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selected = setlists.firstOrNull { it.id == selectedId }
+    Box {
+        Button(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Text(selected?.let { "${it.date} ${it.title}" } ?: "Choose setlist", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            setlists.forEach { list ->
+                DropdownMenuItem(text = { Text("${if (list.id == selectedId) "✓ " else ""}${list.date} ${list.title}") }, onClick = { expanded = false; onSelect(list.id) })
+            }
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text("New setlist…") }, onClick = { expanded = false; onNew() })
+            if (selected != null) {
+                DropdownMenuItem(text = { Text("Edit setlist…") }, onClick = { expanded = false; onEdit() })
+                DropdownMenuItem(text = { Text("Delete setlist…") }, onClick = { expanded = false; onDelete() })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(if (selected) Color(0xFF2B4947) else PanelRaised, RoundedCornerShape(8.dp)).padding(start = 3.dp, end = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(song.name, Modifier.weight(1f).clickable(onClick = onTap).padding(horizontal = 8.dp, vertical = 12.dp), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        TextButtonLabel("✎", "Edit ${song.name}", onEdit)
+        TextButtonLabel("×", "Delete ${song.name}", onDelete)
+    }
+}
+
+@Composable
+private fun TextButtonLabel(label: String, description: String, onClick: () -> Unit) {
+    Button(onClick = onClick, modifier = Modifier.sizeIn(minWidth = 42.dp, minHeight = 48.dp), contentPadding = ButtonDefaults.ContentPadding) {
+        Text(label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun EffectButton(slot: EffectSlot, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val stateText = when (slot.state) {
+        SlotState.ON -> "ON"
+        SlotState.OFF -> "OFF"
+        SlotState.EMPTY -> "EMPTY"
+        SlotState.UNKNOWN -> "UNKNOWN"
+    }
+    val evidence = when (slot.evidence) {
+        SlotEvidence.CONFIRMED -> "CONFIRMED"
+        SlotEvidence.LAST_KNOWN -> "LAST KNOWN"
+        SlotEvidence.UNKNOWN -> "UNREAD"
+    }
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(62.dp),
+        enabled = slot.state != SlotState.EMPTY,
+        colors = ButtonDefaults.buttonColors(containerColor = when (slot.state) {
+            SlotState.ON -> Color(0xFF315B58)
+            SlotState.OFF -> PanelRaised
+            SlotState.EMPTY -> Color(0xFF20242A)
+            SlotState.UNKNOWN -> Color(0xFF30343A)
+        }),
+        contentPadding = ButtonDefaults.ContentPadding,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("${slot.number} ${slot.name ?: "Unread slot"}", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$stateText · $evidence", fontSize = 9.sp, color = SoftText, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun NotePicker(value: Note, onSelect: (Note) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Button(onClick = { expanded = true }, modifier = Modifier.height(48.dp)) { Text(value.label) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Note.chromatic.forEach { note -> DropdownMenuItem(text = { Text(note.label) }, onClick = { expanded = false; onSelect(note) }) }
+        }
+    }
+}
+
+@Composable
+private fun SmallButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled, modifier = Modifier.height(48.dp), contentPadding = ButtonDefaults.ContentPadding) { Text(label, fontSize = 12.sp) }
+}
+
+@Composable
+private fun StatusChip(text: String, color: Color) {
+    Surface(color = color.copy(alpha = .18f), shape = RoundedCornerShape(20.dp)) {
+        Text(text, Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun SetlistEditorDialog(initial: Setlist?, onDismiss: () -> Unit, onSave: (LocalDate, String) -> Unit) {
+    val context = LocalContext.current
+    var date by remember(initial) { mutableStateOf(initial?.date ?: LocalDate.now()) }
+    var title by remember(initial) { mutableStateOf(initial?.title ?: "") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "New setlist" else "Edit setlist") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = {
+                    DatePickerDialog(context, { _, year, month, day -> date = LocalDate.of(year, month + 1, day) }, date.year, date.monthValue - 1, date.dayOfMonth).show()
+                }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Date · $date") }
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
+                error?.let { Text(it, color = Color(0xFFFF8A80)) }
+            }
+        },
+        confirmButton = { Button(onClick = { if (title.isBlank()) error = "Enter a title" else onSave(date, title.trim()) }) { Text("Save") } },
+        dismissButton = { Button(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun SongEditorDialog(initial: Song?, onDismiss: () -> Unit, onSave: (String, List<Note>) -> Unit) {
+    var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
+    val roots = remember(initial) { mutableStateListOf<Note>().apply { addAll(initial?.roots ?: listOf(Note.G)) } }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Add song" else "Edit song") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Song name") }, singleLine = true)
+                Text("Target roots · order is preserved", color = SoftText, fontSize = 12.sp)
+                roots.forEachIndexed { index, root ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${index + 1}", color = SoftText, modifier = Modifier.width(20.dp))
+                        RootSelect(root, onSelect = { roots[index] = it })
+                        SmallButton("↑", enabled = index > 0) { val old = roots[index - 1]; roots[index - 1] = roots[index]; roots[index] = old }
+                        SmallButton("↓", enabled = index < roots.lastIndex) { val old = roots[index + 1]; roots[index + 1] = roots[index]; roots[index] = old }
+                        SmallButton("×", enabled = roots.size > 1) { if (roots.size > 1) roots.removeAt(index) }
+                    }
+                }
+                SmallButton("+ Add root", enabled = roots.size < 3) { if (roots.size < 3) roots.add(Note.G) }
+                error?.let { Text(it, color = Color(0xFFFF8A80)) }
+            }
+        },
+        confirmButton = { Button(onClick = {
+            when {
+                name.isBlank() -> error = "Enter a song name"
+                roots.isEmpty() || roots.size > 3 -> error = "Choose one to three roots"
+                else -> onSave(name.trim(), roots.toList())
+            }
+        }) { Text("Save") } },
+        dismissButton = { Button(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun RootSelect(value: Note, onSelect: (Note) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Button(onClick = { expanded = true }, modifier = Modifier.height(48.dp).width(70.dp)) { Text(value.label) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Note.chromatic.forEach { note -> DropdownMenuItem(text = { Text(note.label) }, onClick = { expanded = false; onSelect(note) }) }
+        }
+    }
+}
+
+@Composable
+private fun DeviceSettingsDialog(
+    preferences: AppPreferences,
+    devices: List<MidiDeviceSummary>,
+    connectedName: String?,
+    remoteConnection: String?,
+    onRefresh: () -> Unit,
+    onConnect: (MidiDeviceSummary, Int, Int?) -> Unit,
+    onChange: (AppPreferences) -> Unit,
+    onOpenEditor: () -> Unit,
+    onCheckEditor: (String) -> Unit,
+    onConnectRemote: (String) -> Unit,
+    onDisconnectRemote: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var host by remember(preferences.primeHost) { mutableStateOf(preferences.primeHost) }
+    var chosenDevice by remember { mutableStateOf<MidiDeviceSummary?>(null) }
+    var showDevices by remember { mutableStateOf(false) }
+    var inputPort by remember(preferences.selectedMidiInputPort) { mutableStateOf(preferences.selectedMidiInputPort) }
+    var outputPort by remember(preferences.selectedMidiOutputPort) { mutableStateOf(preferences.selectedMidiOutputPort) }
+    var showInputPorts by remember { mutableStateOf(false) }
+    var showOutputPorts by remember { mutableStateOf(false) }
+    var channel by remember(preferences.midiChannel) { mutableStateOf(preferences.midiChannel.toString()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Device settings") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(if (connectedName != null) "MIDI · connected to $connectedName" else "MIDI · ${devices.size} device(s) found; not connected", color = SoftText, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = channel, onValueChange = { channel = it.filter(Char::isDigit).take(2) }, label = { Text("Channel 1–16") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
+                    SmallButton("Save") {
+                        val parsed = channel.toIntOrNull()?.coerceIn(1, 16) ?: 1
+                        channel = parsed.toString()
+                        onChange(preferences.copy(midiChannel = parsed))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = { onRefresh(); showDevices = true }, modifier = Modifier.height(48.dp)) { Text("Find MIDI") }
+                    Box {
+                        Button(onClick = { showDevices = true }, modifier = Modifier.height(48.dp)) { Text(chosenDevice?.name ?: "Choose device") }
+                        DropdownMenu(expanded = showDevices, onDismissRequest = { showDevices = false }) {
+                            devices.forEach { device -> DropdownMenuItem(text = { Text("${device.name} · to ${device.inputPorts}/from ${device.outputPorts}") }, onClick = {
+                                chosenDevice = device
+                                inputPort = 0
+                                outputPort = if (device.outputPorts > 0) 0 else null
+                                showDevices = false
+                            }) }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        Button(onClick = { showInputPorts = true }, enabled = (chosenDevice?.inputPorts ?: 0) > 0, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("To Prime · port $inputPort") }
+                        DropdownMenu(expanded = showInputPorts, onDismissRequest = { showInputPorts = false }) {
+                            repeat(chosenDevice?.inputPorts ?: 0) { port -> DropdownMenuItem(text = { Text("To Prime · port $port") }, onClick = { inputPort = port; showInputPorts = false }) }
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        Button(onClick = { showOutputPorts = true }, enabled = chosenDevice != null, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(outputPort?.let { "From Prime · port $it" } ?: "From Prime · none") }
+                        DropdownMenu(expanded = showOutputPorts, onDismissRequest = { showOutputPorts = false }) {
+                            DropdownMenuItem(text = { Text("No MIDI feedback port") }, onClick = { outputPort = null; showOutputPorts = false })
+                            repeat(chosenDevice?.outputPorts ?: 0) { port -> DropdownMenuItem(text = { Text("From Prime · port $port") }, onClick = { outputPort = port; showOutputPorts = false }) }
+                        }
+                    }
+                    Button(onClick = { chosenDevice?.let { onConnect(it, inputPort, outputPort) } }, enabled = chosenDevice?.inputPorts?.let { inputPort in 0 until it } == true, modifier = Modifier.height(48.dp)) { Text("Connect") }
+                }
+                HorizontalDivider()
+                Text("HeadRush Remote · browser editor + read-only API", fontWeight = FontWeight.Bold)
+                OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("headrushflexprime.local or private IP") }, singleLine = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = {
+                    onChange(preferences.copy(primeHost = host.trim()))
+                    onOpenEditor()
+                    }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Open Web Editor") }
+                    Button(onClick = {
+                        onChange(preferences.copy(primeHost = host.trim()))
+                        message = "Checking editor host…"
+                        onCheckEditor(host)
+                    }, modifier = Modifier.height(48.dp)) { Text("Check") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = {
+                        onChange(preferences.copy(primeHost = host.trim()))
+                        onConnectRemote(host)
+                    }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Connect read-only API") }
+                    Button(onClick = onDisconnectRemote, enabled = remoteConnection != null, modifier = Modifier.height(48.dp)) { Text("Disconnect") }
+                }
+                Text(remoteConnection ?: "Remote API · not connected", color = SoftText, fontSize = 12.sp)
+                Text("The API uses an undocumented local HTTP interface. This app sends GET requests only; authentication and model/firmware compatibility must be checked on your Prime. Open the official editor to approve or inspect the connection. Reconnecting MIDI sends no performance messages.", color = SoftText, fontSize = 12.sp)
+                if (preferences.demoMode) {
+                    Button(onClick = { onChange(preferences.copy(demoMode = false)) }, modifier = Modifier.height(48.dp)) { Text("Exit demo mode") }
+                } else {
+                    Button(onClick = { onChange(preferences.copy(demoMode = true)) }, modifier = Modifier.height(48.dp)) { Text("Enter demo mode") }
+                }
+                message?.let { Text(it, color = SoftText) }
+            }
+        },
+        confirmButton = { Button(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+private class DemoPrime : dev.kokizzu.headrushprime.domain.MidiCommandTransport, SceneStateReader {
+    private val sides = (1..6).associateWith { SceneSide.B }.toMutableMap()
+    private var last: ScenePosition? = null
+    override val connected: Boolean = true
+    override suspend fun currentRigId(): String = "demo-rig"
+    override suspend fun lastScenePosition(): ScenePosition? = last
+    override suspend fun sendControlChange(controller: Int, value: Int): Boolean {
+        if (controller !in 21..26 || value != 127) return false
+        val scene = controller - 20
+        if (scene == 3 && last?.scene != 3) (1..6).forEach { sides[it] = SceneSide.B }
+        val side = if (sides[scene] == SceneSide.A) SceneSide.B else SceneSide.A
+        sides[scene] = side
+        last = ScenePosition(scene, side, "demo-rig")
+        return true
+    }
+}
