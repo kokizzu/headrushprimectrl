@@ -2,15 +2,20 @@
 
 Build an installable, offline-first Android tablet controller for the full-size HeadRush Prime in [kokizzu/headrushprimectrl](https://github.com/kokizzu/headrushprimectrl). The tablet is the controller. The Prime processes the guitar audio. Implement the app, produce a debug APK, and document how to run it with a real pedal. Use Kotlin, Jetpack Compose and Android's MIDI API unless the repository already provides a suitable Android stack.
 
-![Single-screen landscape design with the D-sharp song selected](design/tablet-landscape.png)
+![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 
 ## One performance screen
 
-- Keep a scrollable, tablet-owned song list on the left. Add, edit and delete songs locally. Each song has a name and one to three ordered target roots. The edit sheet lets me add, change, remove and reorder roots, including a return such as G → A → G. Keep at least one root. Persist songs and preferences across restarts. Editing a song, launching the app or reconnecting a cable must send zero performance commands.
+- Place a single **Setlist** dropdown above the left song list. Setlists live on the tablet. Each has a stable ID, a local calendar date, a title and an ordered list of song entries. Render the date and title together as `YYYY-MM-DD text`, e.g. `2026-12-06 Sunday service`. Two events may share a date. Keep this data independent of HeadRush setlists, rigs and sync.
+- The dropdown lists saved setlists, marks the current one, and offers **New setlist…**, **Edit setlist…** and **Delete setlist…**. New and Edit use a date picker and a nonblank title field on a small sheet. Creating a setlist selects the new, empty list. Editing its date or title preserves its songs and their order. Before deleting, show the selected setlist’s name and how many song entries will be removed. Delete only that setlist and its entries after confirmation. When no setlists exist, the dropdown offers New setlist.
+- Choosing a setlist displays only its songs in performance order. **Add song** creates an entry in the selected setlist. Persist the last selected setlist across restarts. Browsing, creating, editing, deleting or restoring this selection sends zero MIDI messages. Keep the sounding pitch as it is until the player taps a song or root.
+- Keep the selected setlist’s song list scrollable. Add, edit and delete its songs locally. Each song has a name and one to three ordered target roots. The edit sheet lets me add, change, remove and reorder roots, including a return such as G → A → G. Keep at least one root. Persist songs and preferences across restarts. Editing a song, launching the app or reconnecting a cable must send zero performance commands.
 - Tapping a song **immediately recalls its first root**. Show all its roots as large numbered buttons beside the song title. Tapping the second or third root recalls that modulation. The twelve manual pads recall a target without changing the saved song.
 - Lay out the twelve target pads in two rows of six, always chromatic from D through C♯. Display note, signed semitone offset and scene side. Put an editable **Playing root** control above the pads. Default to G. Changing it updates offsets and scene assignments displayed on the pads while preserving saved song keys. Represent target minus playing root in −5…+6 semitones, using +6 for the tritone. Send the new pitch on the next performance tap.
 - Under the pitch pads, show fourteen numbered effect buttons in two rows of seven. Display the rig's slot names and bypass states when available. Label confirmed, last-known and unknown states visibly. Distinguish an unread slot from a confirmed empty slot. A tap on a populated slot sends one toggle. Keep status legible without relying on color.
 - Put **Sync effects 1–14**, **Overwrite scenes…** and **Restore backup** on this screen. Use sheets for editing, device settings and maintenance. Keep the performed song, pitch controls and effects visible together on a landscape tablet. Aim for 48 dp minimum touch targets. The mockup's songs, rig and slot names are fixtures. Show actual MIDI and editor availability in the live build.
+
+[View the expanded setlist dropdown](design/setlist-dropdown.png).
 
 ## Pitch recall
 
@@ -38,6 +43,7 @@ Make the reset a real rig operation. Verify on the full-size Prime which command
 
 ## Acceptance
 
+- Create two setlists for the same date with different titles and give them different songs. Switch between them, edit the date and title, cancel a deletion, restart, then delete the selected setlist. Check song order, isolation, selection persistence and the empty state after deleting the last setlist. Record zero MIDI sends for all setlist operations and confirm tapping a song still recalls its first root.
 - Build a debug APK. Test song CRUD and persistence, one/two/three-root songs, repeated roots, all twelve G-reference mappings, and recomputation when the playing root changes (A as reference → D♯ is +6).
 - With a recording MIDI transport, demonstrate D♯ song selection, D from the same scene, G neutral, a later modulation, repeated selection, rapid taps, mid-sequence disconnect and an external footswitch press. Include both a reset-clears-state fixture and a reset-retains-state fixture. No stale or unacknowledged state may be presented as confirmed.
 - Test fourteen-slot sync with empty and unread slots, one toggle per tap, backup failure preventing writes, partial-write recovery and restoration of the original assignments for both sides. Verify switches 7–8 survive overwrite and restore. Confirm the design fits a tablet and remains usable at a smaller landscape size.
