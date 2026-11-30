@@ -2,8 +2,14 @@ package dev.kokizzu.headrushprime.remote
 
 import dev.kokizzu.headrushprime.domain.EffectSlot
 import dev.kokizzu.headrushprime.domain.EffectsSnapshot
+import dev.kokizzu.headrushprime.domain.FootswitchSceneConfig
+import dev.kokizzu.headrushprime.domain.RigSceneSnapshot
+import dev.kokizzu.headrushprime.domain.SceneBlockAssignment
+import dev.kokizzu.headrushprime.domain.SceneBlockMode
 import dev.kokizzu.headrushprime.domain.ScenePosition
+import dev.kokizzu.headrushprime.domain.SceneRigAccess
 import dev.kokizzu.headrushprime.domain.SceneSide
+import dev.kokizzu.headrushprime.domain.SceneStateConfig
 import dev.kokizzu.headrushprime.domain.SceneStateReader
 import dev.kokizzu.headrushprime.domain.SlotEvidence
 import dev.kokizzu.headrushprime.domain.SlotState
@@ -22,13 +28,17 @@ class PrimeRemoteException(message: String, val httpStatus: Int? = null) : Excep
 /** Small transport boundary so the remote read path can be exercised without a pedal. */
 fun interface PrimeRemoteApi {
     suspend fun properties(path: String): Map<String, Any?>
+
+    suspend fun putProperties(path: String, values: Map<String, Any?>): Boolean = false
+
+    suspend fun callMethod(path: String, method: String, arguments: List<Any?>): Any? = null
 }
 
-/** Read-only client for the local HeadRush Remote API. Every call is explicit and GET-only. */
+/** Local HeadRush Remote client. Scene writes are only issued by the reviewed overwrite/restore flow. */
 class PrimeRemoteClient(
     host: String,
     private val api: PrimeRemoteApi = HttpPrimeRemoteApi(PrimeWebRemote.normalizedHost(host)),
-) : SceneStateReader {
+) : SceneStateReader, SceneRigAccess {
     val host: String = PrimeWebRemote.normalizedHost(host)
     @Volatile var connectedDeviceName: String? = null
         private set
@@ -59,6 +69,64 @@ class PrimeRemoteClient(
             val current = api.properties("/Evil/API/Rigs").stringValue("loadedID").takeIf { it.isNotBlank() && it != "null" }
             current?.takeIf { it == connectedRigId }
         }.getOrNull()
+    }
+
+    override suspend fun readScenes(): RigSceneSnapshot? = withContext(Dispatchers.IO) {
+        runCatching {
+            val connection = connect()
+            val properties = api.properties("/Evil/Engine/FootSwitch")
+            val switches = (1..8).associateWith { number ->
+                val required = number in 1..6
+                val mode = properties.intProperty("ModeNew$number", required) ?: 0
+                val numberOfStates = properties.intProperty("SceneNumberOfStates$number", required) ?: 1
+                require(numberOfStates in 1..2) { "Switch $number reported unsupported scene state count $numberOfStates" }
+                val activeState = properties.intProperty("SceneState$number", required) ?: 0
+                require(activeState in 0..1) { "Switch $number reported unsupported active state $activeState" }
+                FootswitchSceneConfig(
+                    userLabel = properties.stringProperty("UserFootSwitchText$number", required) ?: "",
+                    mode = mode,
+                    module = properties.stringProperty("Module$number", required) ?: "",
+                    operation = properties.stringProperty("Operation$number", required) ?: "",
+                    numberOfStates = numberOfStates,
+                    activeState = activeState,
+                    a = readSceneState(properties, number, second = false, required = required),
+                    b = readSceneState(properties, number, second = true, required = required && numberOfStates == 2),
+                )
+            }
+            if (currentRigId() != connection.rigId) throw PrimeRemoteException("Rig changed while scene assignments were being read")
+            RigSceneSnapshot(connection.rigId, connection.rigName, connection.firmware, switches)
+        }.getOrNull()
+    }
+
+    override suspend fun writeScene(scene: Int, configuration: FootswitchSceneConfig): Boolean = withContext(Dispatchers.IO) {
+        if (scene !in 1..6) return@withContext false
+        val rigId = currentRigId() ?: return@withContext false
+        runCatching {
+            val path = "/Evil/Engine/FootSwitch"
+            val before = api.properties(path)
+            val currentStates = before.intProperty("SceneNumberOfStates$scene", required = true)!!
+            if (configuration.numberOfStates == 2 && currentStates < 2) {
+                val created = api.callMethod(path, "createNewSceneState", listOf(scene - 1, 0))
+                if (created == false) return@withContext false
+            }
+            val properties = buildMap<String, Any?> {
+                put("ModeNew$scene", configuration.mode)
+                put("UserFootSwitchText$scene", configuration.userLabel)
+                put("SceneNumberOfStates$scene", configuration.numberOfStates)
+                writeState(scene, "", configuration.a)
+                writeState(scene, "State2", configuration.b)
+            }
+            if (currentRigId() != rigId || !api.putProperties(path, properties)) return@withContext false
+            currentRigId() == rigId
+        }.getOrDefault(false)
+    }
+
+    override suspend fun saveRig(): Boolean = withContext(Dispatchers.IO) {
+        val rigId = currentRigId() ?: return@withContext false
+        runCatching {
+            val result = api.callMethod("/Evil/API/Rigs", "saveRig", emptyList())
+            result != false && currentRigId() == rigId
+        }.getOrDefault(false)
     }
 
     override suspend fun lastScenePosition(): ScenePosition? = withContext(Dispatchers.IO) {
@@ -126,6 +194,68 @@ class PrimeRemoteClient(
         else -> null
     }
 
+    private fun Map<String, Any?>.intProperty(key: String, required: Boolean): Int? {
+        val value = intValue(key)
+        if (required && value == null) throw PrimeRemoteException("Prime scene read is missing $key")
+        return value
+    }
+
+    private fun Map<String, Any?>.stringProperty(key: String, required: Boolean): String? {
+        if (required && !containsKey(key)) throw PrimeRemoteException("Prime scene read is missing $key")
+        return this[key]?.toString()
+    }
+
+    private fun readSceneState(
+        properties: Map<String, Any?>,
+        scene: Int,
+        second: Boolean,
+        required: Boolean,
+    ): SceneStateConfig {
+        val blocks = (1..14).map { slot ->
+            val modeKey = if (second) "State2Scene${scene}_${slot}_Mode" else "Scene${scene}_${slot}_Mode"
+            val effectKey = if (second) "State2Scene${scene}_${slot}_Effect" else "Scene${scene}_${slot}_Effect"
+            val presetKey = if (second) "State2Scene${scene}Slot${slot}Preset" else "Scene${scene}Slot${slot}Preset"
+            val mode = properties.intProperty(modeKey, required) ?: 0
+            val apiMode = SceneBlockMode.entries.firstOrNull { it.apiValue == mode }
+                ?: throw PrimeRemoteException("Prime reported unsupported mode $modeKey=$mode")
+            val blockId = properties.stringProperty(effectKey, required) ?: "Empty Slot"
+            val preset = properties.stringProperty(presetKey, required)?.takeUnless {
+                it.isBlank() || it.equals("No Preset", ignoreCase = true) || it == "--"
+            }
+            SceneBlockAssignment(slot, blockId, preset, apiMode)
+        }
+        val colour = properties.intProperty(if (second) "State2MacroColour$scene" else "MacroColour$scene", required) ?: 0
+        val doubleSwitch = properties.intProperty(if (second) "State2SceneDoubleSwitch$scene" else "SceneDoubleSwitch$scene", required) ?: 0
+        val pathSwitch = properties.intProperty(if (second) "State2ScenePathSwitch$scene" else "ScenePathSwitch$scene", required) ?: 0
+        val midiOut = properties.stringProperty(if (second) "State2SceneMIDIOut$scene" else "SceneMIDIOut$scene", required)
+            ?.takeUnless { it.isBlank() || it == "--" }
+        return SceneStateConfig(
+            label = properties.stringProperty("UserFootSwitchText$scene", required) ?: "",
+            blocks = blocks,
+            // Scene MIDI action presets are referenced by name and left untouched by this operation.
+            midiActions = emptyList(),
+            midiOutPresetName = midiOut,
+            macroColour = colour,
+            doubleSwitch = doubleSwitch,
+            pathSwitch = pathSwitch,
+        )
+    }
+
+    private fun MutableMap<String, Any?>.writeState(scene: Int, prefix: String, state: SceneStateConfig) {
+        val statePrefix = if (prefix.isEmpty()) "" else "State2"
+        val key = { suffix: String -> "$statePrefix$suffix$scene" }
+        put(key("SceneMIDIOut"), state.midiOutPresetName ?: "--")
+        put(key("MacroColour"), state.macroColour)
+        put(key("SceneDoubleSwitch"), state.doubleSwitch)
+        put(key("ScenePathSwitch"), state.pathSwitch)
+        state.blocks.forEach { block ->
+            val base = if (statePrefix.isEmpty()) "Scene${scene}_${block.slot}" else "State2Scene${scene}_${block.slot}"
+            put("${base}_Mode", block.mode.apiValue)
+            val preset = if (statePrefix.isEmpty()) "Scene${scene}Slot${block.slot}Preset" else "State2Scene${scene}Slot${block.slot}Preset"
+            put(preset, block.presetId ?: "No Preset")
+        }
+    }
+
     private fun readBypassState(properties: Map<String, Any?>): SlotState? {
         val bypassKeys = listOf("Bypass", "Bypassed", "IsBypassed")
         bypassKeys.firstNotNullOfOrNull { key -> properties[key] as? Boolean }?.let {
@@ -143,19 +273,37 @@ private class HttpPrimeRemoteApi(private val host: String) : PrimeRemoteApi {
         request("/object-properties$path")
     }
 
-    private fun request(endpoint: String): Map<String, Any?> {
+    override suspend fun putProperties(path: String, values: Map<String, Any?>): Boolean = withContext(Dispatchers.IO) {
+        request("/object-properties$path", "PUT", values.toJsonObject())
+        true
+    }
+
+    override suspend fun callMethod(path: String, method: String, arguments: List<Any?>): Any? = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("arguments", JSONArray().apply { arguments.forEach { put(it) } })
+        request("/object-method$path/$method", "POST", body)["methodReturnValue"]
+    }
+
+    private fun request(endpoint: String, method: String = "GET", body: JSONObject? = null): Map<String, Any?> {
         val connection = URL("http://$host/api/v1$endpoint").openConnection() as HttpURLConnection
         connection.connectTimeout = 1800
         connection.readTimeout = 1800
         connection.instanceFollowRedirects = false
-        connection.requestMethod = "GET"
+        connection.requestMethod = method
         connection.setRequestProperty("Accept", "application/json")
+        if (body != null) {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+        }
         try {
+            if (body != null) {
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
             val status = connection.responseCode
             if (status == 401) throw PrimeRemoteException("Prime requires on-pedal approval. Approve the local connection on its screen, then retry.", status)
             if (status == 403) throw PrimeRemoteException("HeadRush Remote is off or access is denied. Enable Remote in Prime Wi-Fi settings.", status)
             if (status !in 200..299) throw PrimeRemoteException("Prime Remote returned HTTP $status for $endpoint", status)
             val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (body.isBlank()) return emptyMap()
             return try { JSONObject(body).toPropertyMap() } catch (error: Exception) {
                 throw PrimeRemoteException("Prime Remote returned invalid JSON for $endpoint: ${error.message}", status)
             }
@@ -176,6 +324,19 @@ private class HttpPrimeRemoteApi(private val host: String) : PrimeRemoteApi {
         JSONObject.NULL -> null
         is JSONObject -> toPropertyMap()
         is JSONArray -> (0 until length()).map { opt(it).toPropertyValue() }
+        else -> this
+    }
+
+    private fun Map<String, Any?>.toJsonObject() = JSONObject().apply {
+        entries.forEach { (key, value) -> put(key, value.toJsonValue()) }
+    }
+
+    private fun Any?.toJsonValue(): Any = when (this) {
+        null -> JSONObject.NULL
+        is Map<*, *> -> buildMap {
+            this@toJsonValue.entries.forEach { (key, value) -> if (key is String) put(key, value.toJsonValue()) }
+        }.let { JSONObject().apply { it.forEach { (key, value) -> put(key, value) } } }
+        is Iterable<*> -> JSONArray().apply { this@toJsonValue.forEach { put(it.toJsonValue()) } }
         else -> this
     }
 }

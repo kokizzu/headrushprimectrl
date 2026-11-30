@@ -51,6 +51,15 @@ class SceneBackupFileStore(context: Context) : SceneBackupStore {
         }.getOrNull()
     }
 
+    override suspend fun latestForRig(rigId: String): SceneBackup? = withContext(Dispatchers.IO) {
+        if (!directory.isDirectory) return@withContext null
+        directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
+            ?.asSequence()
+            ?.mapNotNull { file -> runCatching { JSONObject(file.readText(Charsets.UTF_8)).toBackup() }.getOrNull() }
+            ?.filter { it.snapshot.rigId == rigId }
+            ?.maxByOrNull { it.createdAt }
+    }
+
     private fun SceneBackup.toJson() = JSONObject()
         .put("schema", 1)
         .put("id", id)

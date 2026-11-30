@@ -56,15 +56,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kokizzu.headrushprime.data.PerformanceStore
+import dev.kokizzu.headrushprime.data.SceneBackupFileStore
 import dev.kokizzu.headrushprime.domain.AppPreferences
 import dev.kokizzu.headrushprime.domain.EffectSlot
 import dev.kokizzu.headrushprime.domain.EffectsSnapshot
 import dev.kokizzu.headrushprime.domain.Note
 import dev.kokizzu.headrushprime.domain.PerformanceActions
 import dev.kokizzu.headrushprime.domain.PerformanceState
+import dev.kokizzu.headrushprime.domain.PitchPresetMap
+import dev.kokizzu.headrushprime.domain.PitchScenePlanBuilder
 import dev.kokizzu.headrushprime.domain.PitchRecallCoordinator
 import dev.kokizzu.headrushprime.domain.ScenePosition
 import dev.kokizzu.headrushprime.domain.SceneSide
+import dev.kokizzu.headrushprime.domain.SceneMaintenanceResult
+import dev.kokizzu.headrushprime.domain.SceneOverwritePlan
+import dev.kokizzu.headrushprime.domain.SceneOverwriteService
+import dev.kokizzu.headrushprime.domain.SceneRestorePlan
 import dev.kokizzu.headrushprime.domain.SceneStateReader
 import dev.kokizzu.headrushprime.domain.Setlist
 import dev.kokizzu.headrushprime.domain.SlotEvidence
@@ -107,6 +114,7 @@ private fun PrimeControllerApp(context: Context) {
         onSurface = Color(0xFFF4F7FA),
     )) {
         val store = remember { PerformanceStore(context) }
+        val sceneBackups = remember { SceneBackupFileStore(context) }
         var state by remember { mutableStateOf(store.load() ?: demoPerformanceState()) }
         var effects by remember {
             mutableStateOf(if (state.preferences.demoMode) demoEffectsSnapshot() else EffectsSnapshot())
@@ -125,6 +133,10 @@ private fun PrimeControllerApp(context: Context) {
         var newSongOpen by remember { mutableStateOf(false) }
         var songToDelete by remember { mutableStateOf<Song?>(null) }
         var overwriteOpen by remember { mutableStateOf(false) }
+        var overwritePlan by remember { mutableStateOf<SceneOverwritePlan?>(null) }
+        var restorePlan by remember { mutableStateOf<SceneRestorePlan?>(null) }
+        var maintenanceBusy by remember { mutableStateOf(false) }
+        var maintenanceStatus by remember { mutableStateOf("") }
 
         LaunchedEffect(state) { withContext(Dispatchers.IO) { store.save(state) } }
         DisposableEffect(midi) { onDispose { midi.close() } }
@@ -292,10 +304,35 @@ private fun PrimeControllerApp(context: Context) {
                                 }
                             }
                         }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Sync effects 1–14") }
-                        Button(onClick = { overwriteOpen = true }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Overwrite scenes…") }
                         Button(onClick = {
-                            status = "No validated scene backup is stored. Overwrite stays unavailable until live readback is supported."
-                        }, enabled = false, modifier = Modifier.weight(1f).height(48.dp)) { Text("Restore backup") }
+                            overwritePlan = null
+                            maintenanceStatus = ""
+                            overwriteOpen = true
+                        }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Overwrite scenes…") }
+                        Button(onClick = {
+                            val client = remoteClient
+                            if (client == null || demoMode) {
+                                status = "Connect the full-size Prime Remote API before restoring a scene backup"
+                            } else scope.launch {
+                                maintenanceBusy = true
+                                maintenanceStatus = "Preparing restore preview…"
+                                try {
+                                    val rigId = client.currentRigId() ?: error("The connected rig changed or is unavailable")
+                                    val backup = sceneBackups.latestForRig(rigId) ?: error("No saved scene backup exists for this rig")
+                                    val service = SceneOverwriteService(client, sceneBackups)
+                                    val (result, plan) = service.prepareRestore(backup.id, rigId)
+                                    maintenanceStatus = result.detail
+                                    restorePlan = plan
+                                    if (plan != null) status = "Restore preview ready · ${backup.snapshot.rigName} · backup ${backup.id}"
+                                } catch (error: Exception) {
+                                    maintenanceStatus = error.message ?: "Could not prepare restore preview"
+                                    status = maintenanceStatus
+                                    restorePlan = null
+                                } finally {
+                                    maintenanceBusy = false
+                                }
+                            }
+                        }, enabled = remoteClient != null && !demoMode && !maintenanceBusy, modifier = Modifier.weight(1f).height(48.dp)) { Text("Restore backup") }
                     }
                 }
             }
@@ -397,12 +434,12 @@ private fun PrimeControllerApp(context: Context) {
                         remoteClient?.disconnect()
                         remoteClient = null
                         effects = EffectsSnapshot()
-                        status = "Connecting to read-only HeadRush Remote API…"
+                        status = "Connecting to HeadRush Remote API…"
                         try {
                             val client = PrimeRemoteClient(host)
                             val connection = client.connect()
                             remoteClient = client
-                            status = "Read-only API · ${connection.deviceName} ${connection.firmware} · ${connection.rigName}"
+                            status = "Prime Remote connected · ${connection.deviceName} ${connection.firmware} · ${connection.rigName}"
                         } catch (error: Exception) {
                             status = "Remote API connection failed: ${error.message ?: "unknown error"}"
                         }
@@ -411,6 +448,8 @@ private fun PrimeControllerApp(context: Context) {
                 onDisconnectRemote = {
                     remoteClient?.disconnect()
                     remoteClient = null
+                    overwritePlan = null
+                    restorePlan = null
                     effects = EffectsSnapshot()
                     status = "HeadRush Remote disconnected · live effect state is unread"
                 },
@@ -418,19 +457,91 @@ private fun PrimeControllerApp(context: Context) {
             )
         }
         if (overwriteOpen) {
-            AlertDialog(
-                onDismissRequest = { overwriteOpen = false },
-                title = { Text("Scene overwrite · manual setup") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Automatic overwrite is locked until the app can read and back up both scene states from a verified full-size Prime. Use the official editor below to configure the first six switches.", color = SoftText)
-                        Text("For Playing root G, assign these pitch offsets:", fontWeight = FontWeight.SemiBold)
-                        listOf("1 · D −5 / D♯ −4", "2 · E −3 / F −2", "3 · F♯ −1 / G 0", "4 · G♯ +1 / A +2", "5 · A♯ +3 / B +4", "6 · C +5 / C♯ +6").forEach { Text(it, fontSize = 13.sp) }
-                        Text("Keep switches 7–8 and other effects unchanged. Back up the rig in HeadRush Remote before editing.", color = SoftText, fontSize = 12.sp)
+            PitchOverwriteDialog(
+                rigName = remoteClient?.connectedDeviceName?.let { "$it · ${remoteClient?.connectedFirmware}" },
+                playingRoot = state.preferences.playingRoot,
+                connected = remoteClient != null && !demoMode,
+                plan = overwritePlan,
+                status = maintenanceStatus,
+                busy = maintenanceBusy,
+                onPreview = { slot, presets ->
+                    val client = remoteClient
+                    if (client == null || demoMode) {
+                        maintenanceStatus = "Connect a verified full-size Prime API before creating a backup"
+                    } else scope.launch {
+                        maintenanceBusy = true
+                        maintenanceStatus = "Reading both scene states and verifying the active rig…"
+                        try {
+                            val snapshot = client.readScenes() ?: error("Prime scene assignments could not be read completely")
+                            val proposed = PitchScenePlanBuilder.build(snapshot, PitchPresetMap(slot, presets))
+                            val service = SceneOverwriteService(client, sceneBackups)
+                            val (result, plan) = service.prepare(proposed)
+                            overwritePlan = plan
+                            maintenanceStatus = result.detail
+                            if (plan != null) status = "Backup verified · ${snapshot.rigName} · ${snapshot.firmware} · ${plan.backup.id}"
+                        } catch (error: Exception) {
+                            overwritePlan = null
+                            maintenanceStatus = error.message ?: "Could not create a safe scene preview"
+                        } finally {
+                            maintenanceBusy = false
+                        }
                     }
                 },
-                confirmButton = { Button(onClick = { overwriteOpen = false; runCatching { PrimeWebRemote.open(context, state.preferences.primeHost) }.onFailure { status = it.message ?: "Could not open editor" } }) { Text("Open Web Editor") } },
-                dismissButton = { Button(onClick = { overwriteOpen = false }) { Text("Close") } },
+                onApply = {
+                    val client = remoteClient
+                    val plan = overwritePlan
+                    if (client == null || plan == null || demoMode) {
+                        maintenanceStatus = "Reconnect the same full-size Prime and prepare a fresh preview"
+                    } else scope.launch {
+                        maintenanceBusy = true
+                        maintenanceStatus = "Rechecking backup, rig identity and preview before writes…"
+                        try {
+                            val result = SceneOverwriteService(client, sceneBackups).apply(plan)
+                            maintenanceStatus = result.detail
+                            status = maintenanceSummary("Overwrite", result)
+                            overwritePlan = null
+                            overwriteOpen = false
+                        } catch (error: Exception) {
+                            maintenanceStatus = error.message ?: "Overwrite stopped; keep the backup for recovery"
+                        } finally {
+                            maintenanceBusy = false
+                        }
+                    }
+                },
+                onOpenEditor = {
+                    overwriteOpen = false
+                    runCatching { PrimeWebRemote.open(context, state.preferences.primeHost) }
+                        .onFailure { status = it.message ?: "Could not open HeadRush Remote" }
+                },
+                onEditMapping = { overwritePlan = null; maintenanceStatus = "" },
+                onDismiss = { overwritePlan = null; overwriteOpen = false },
+            )
+        }
+        restorePlan?.let { plan ->
+            RestoreSceneDialog(
+                plan = plan,
+                status = maintenanceStatus,
+                busy = maintenanceBusy,
+                onConfirm = {
+                    val client = remoteClient
+                    if (client == null || demoMode) {
+                        maintenanceStatus = "Reconnect the matching full-size Prime before restoring"
+                    } else scope.launch {
+                        maintenanceBusy = true
+                        maintenanceStatus = "Rechecking backup, rig identity and restore preview…"
+                        try {
+                            val result = SceneOverwriteService(client, sceneBackups).restore(plan)
+                            maintenanceStatus = result.detail
+                            status = maintenanceSummary("Restore", result)
+                            restorePlan = null
+                        } catch (error: Exception) {
+                            maintenanceStatus = error.message ?: "Restore stopped; backup retained"
+                        } finally {
+                            maintenanceBusy = false
+                        }
+                    }
+                },
+                onDismiss = { restorePlan = null },
             )
         }
     }
@@ -537,6 +648,159 @@ private fun StatusChip(text: String, color: Color) {
     Surface(color = color.copy(alpha = .18f), shape = RoundedCornerShape(20.dp)) {
         Text(text, Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
+}
+
+@Composable
+private fun PitchOverwriteDialog(
+    rigName: String?,
+    playingRoot: Note,
+    connected: Boolean,
+    plan: SceneOverwritePlan?,
+    status: String,
+    busy: Boolean,
+    onPreview: (Int, Map<Int, String>) -> Unit,
+    onApply: () -> Unit,
+    onOpenEditor: () -> Unit,
+    onEditMapping: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val offsets = remember { (-5..6).toList() }
+    val presetNames = remember { mutableStateListOf<String>().apply { repeat(offsets.size) { add("") } } }
+    var pitchSlot by remember { mutableStateOf(1) }
+    var slotMenuOpen by remember { mutableStateOf(false) }
+    val enteredPresets = offsets.mapIndexed { index, offset -> offset to presetNames[index].trim() }.toMap()
+    val mappingReady = enteredPresets.values.all(String::isNotBlank)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (plan == null) "Overwrite scene assignments" else "Review scene overwrite") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(rigName?.let { "Connected · $it" } ?: "No Prime Remote connection", color = if (connected) Accent else SoftText)
+                Text("This uses the Prime's undocumented local editor API. Full-size Prime write behavior has not been verified yet. The app saves and reopens a tablet backup before writes. Prime's Save Rig commits the whole rig, so save or discard any other pending editor changes first; this backup covers scene assignments only.", color = SoftText, fontSize = 12.sp)
+                Text("Manual setup · playing root ${playingRoot.label}", fontWeight = FontWeight.SemiBold)
+                (1..6).forEach { scene ->
+                    val aOffset = -5 + (scene - 1) * 2
+                    val bOffset = aOffset + 1
+                    val aNote = Note.chromatic[Math.floorMod(playingRoot.midiSemitone + aOffset, 12)]
+                    val bNote = Note.chromatic[Math.floorMod(playingRoot.midiSemitone + bOffset, 12)]
+                    Text("Switch $scene · A ${aNote.label} (${if (aOffset > 0) "+" else ""}$aOffset) · B ${bNote.label} (${if (bOffset > 0) "+" else ""}$bOffset)", fontSize = 12.sp)
+                }
+                if (plan == null) {
+                    Text("Choose the pitch block slot, then enter its existing preset name for each semitone offset from the playing root.", fontWeight = FontWeight.SemiBold)
+                    Box {
+                        Button(onClick = { slotMenuOpen = true }, modifier = Modifier.height(48.dp)) { Text("Pitch block · slot $pitchSlot") }
+                        DropdownMenu(expanded = slotMenuOpen, onDismissRequest = { slotMenuOpen = false }) {
+                            (1..14).forEach { slot -> DropdownMenuItem(text = { Text("Effect slot $slot") }, onClick = { pitchSlot = slot; slotMenuOpen = false }) }
+                        }
+                    }
+                    offsets.chunked(2).forEachIndexed { row, pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            pair.forEachIndexed { column, offset ->
+                                val index = row * 2 + column
+                                OutlinedTextField(
+                                    value = presetNames[index],
+                                    onValueChange = { presetNames[index] = it },
+                                    label = { Text("${if (offset > 0) "+" else ""}$offset semitones") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    Text("Only switches 1–6 and the selected pitch slot are configured. Other slots are set to No Change; switches 7–8 are left alone. MIDI-Out preset links stay as they are.", color = SoftText, fontSize = 12.sp)
+                } else {
+                    Text("Rig · ${plan.before.rigName} · firmware ${plan.before.firmware}", fontWeight = FontWeight.SemiBold)
+                    Text("Backup · ${plan.backup.id} · ${plan.backup.createdAt}", fontSize = 11.sp, color = SoftText)
+                    Text("Each row shows the saved scene assignments before → proposed. Review both states and all fourteen slots before applying.", fontSize = 12.sp, color = SoftText)
+                    (1..6).forEach { scene ->
+                        val before = plan.before.switches.getValue(scene)
+                        val after = plan.after.switches.getValue(scene)
+                        Column(Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(8.dp)).padding(8.dp)) {
+                            Text("Switch $scene · ${before.userLabel} → ${after.userLabel}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("A before: ${sceneStateSummary(before.a)}", fontSize = 10.sp, color = SoftText)
+                            Text("A after:  ${sceneStateSummary(after.a)}", fontSize = 10.sp)
+                            Text("B before: ${sceneStateSummary(before.b)}", fontSize = 10.sp, color = SoftText)
+                            Text("B after:  ${sceneStateSummary(after.b)}", fontSize = 10.sp)
+                            Text("MIDI-Out A/B: ${before.a.midiOutPresetName ?: "none"} / ${before.b.midiOutPresetName ?: "none"} (retained)", fontSize = 10.sp, color = SoftText)
+                        }
+                    }
+                    Button(onClick = onOpenEditor, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Open Web Editor") }
+                }
+                if (status.isNotBlank()) Text(status, color = if (busy) SoftText else Accent, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (plan == null) onPreview(pitchSlot, enteredPresets)
+                    else onApply()
+                },
+                enabled = !busy && if (plan == null) connected && mappingReady else connected,
+            ) { Text(if (plan == null) "Back up & preview" else "Apply and save") }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (plan != null) {
+                    Button(onClick = onEditMapping, enabled = !busy) { Text("Edit mapping") }
+                    Button(onClick = onDismiss, enabled = !busy) { Text("Close") }
+                }
+                else {
+                    Button(onClick = onOpenEditor, enabled = !busy) { Text("Open Web Editor") }
+                    Button(onClick = onDismiss, enabled = !busy) { Text("Close") }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun RestoreSceneDialog(
+    plan: SceneRestorePlan,
+    status: String,
+    busy: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Restore saved scene assignments?") },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text("${plan.backup.snapshot.rigName} · ${plan.backup.snapshot.firmware}", fontWeight = FontWeight.SemiBold)
+                Text("Backup ${plan.backup.id} · ${plan.backup.createdAt}", fontSize = 11.sp, color = SoftText)
+                Text("Current assignments → saved assignments. Switches 7–8 stay as they are now.", fontSize = 12.sp, color = SoftText)
+                (1..6).forEach { scene ->
+                    val current = plan.before.switches.getValue(scene)
+                    val saved = plan.after.switches.getValue(scene)
+                    Column(Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(8.dp)).padding(8.dp)) {
+                        Text("Switch $scene · ${current.userLabel} → ${saved.userLabel}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("A: ${sceneStateSummary(current.a)} → ${sceneStateSummary(saved.a)}", fontSize = 10.sp)
+                        Text("B: ${sceneStateSummary(current.b)} → ${sceneStateSummary(saved.b)}", fontSize = 10.sp)
+                    }
+                }
+                if (status.isNotBlank()) Text(status, color = if (busy) SoftText else Accent, fontSize = 12.sp)
+            }
+        },
+        confirmButton = { Button(onClick = onConfirm, enabled = !busy) { Text("Restore and save") } },
+        dismissButton = { Button(onClick = onDismiss, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
+private fun sceneStateSummary(state: dev.kokizzu.headrushprime.domain.SceneStateConfig): String =
+    state.blocks.joinToString(" · ") { block ->
+        "${block.slot}:${block.blockId}/${block.presetId ?: "—"}/${block.mode.name}"
+    }
+
+private fun maintenanceSummary(action: String, result: SceneMaintenanceResult): String = buildString {
+    append(action).append(' ').append(result.status).append(" · ").append(result.detail)
+    result.backupId?.let { append(" · backup ").append(it) }
+    if (result.completedWrites.isNotEmpty()) append(" · completed write calls ").append(result.completedWrites.sorted().joinToString(","))
+    if (result.verifiedScenes.isNotEmpty()) append(" · verified switches ").append(result.verifiedScenes.sorted().joinToString(","))
+    else if (result.status != dev.kokizzu.headrushprime.domain.SceneMaintenanceStatus.READY) append(" · no target switches verified")
 }
 
 @Composable
@@ -681,7 +945,7 @@ private fun DeviceSettingsDialog(
                     Button(onClick = { chosenDevice?.let { onConnect(it, inputPort, outputPort) } }, enabled = chosenDevice?.inputPorts?.let { inputPort in 0 until it } == true, modifier = Modifier.height(48.dp)) { Text("Connect") }
                 }
                 HorizontalDivider()
-                Text("HeadRush Remote · browser editor + read-only API", fontWeight = FontWeight.Bold)
+                Text("HeadRush Remote · browser editor + scene backup API", fontWeight = FontWeight.Bold)
                 OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("headrushprime.local or private IP") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(onClick = {
@@ -698,11 +962,11 @@ private fun DeviceSettingsDialog(
                     Button(onClick = {
                         onChange(preferences.copy(primeHost = host.trim()))
                         onConnectRemote(host)
-                    }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Connect read-only API") }
+                    }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Connect Prime API") }
                     Button(onClick = onDisconnectRemote, enabled = remoteConnection != null, modifier = Modifier.height(48.dp)) { Text("Disconnect") }
                 }
                 Text(remoteConnection ?: "Remote API · not connected", color = SoftText, fontSize = 12.sp)
-                Text("The API uses an undocumented local HTTP interface. This app sends GET requests only; authentication and model/firmware compatibility must be checked on your Prime. Open the official editor to approve or inspect the connection. Reconnecting MIDI sends no performance messages.", color = SoftText, fontSize = 12.sp)
+                Text("The API uses an undocumented local HTTP interface. Effect sync and recall feedback only read from it. Scene writes occur only after a backed-up before/after preview and explicit confirmation; model/firmware compatibility still needs a full-size Prime test. Open the official editor to approve or inspect the connection. Reconnecting MIDI sends no performance messages.", color = SoftText, fontSize = 12.sp)
                 if (preferences.demoMode) {
                     Button(onClick = { onChange(preferences.copy(demoMode = false)) }, modifier = Modifier.height(48.dp)) { Text("Exit demo mode") }
                 } else {

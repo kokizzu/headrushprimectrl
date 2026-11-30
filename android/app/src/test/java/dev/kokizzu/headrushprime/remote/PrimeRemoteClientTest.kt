@@ -1,6 +1,7 @@
 package dev.kokizzu.headrushprime.remote
 
 import dev.kokizzu.headrushprime.domain.SlotEvidence
+import dev.kokizzu.headrushprime.domain.SceneBlockMode
 import dev.kokizzu.headrushprime.domain.SlotState
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -48,9 +49,59 @@ class PrimeRemoteClientTest {
         assertTrue(error!!.message!!.contains("Expected the full-size HeadRush Prime"))
     }
 
-    private class FixtureApi(deviceName: String = "HeadRush Prime") : PrimeRemoteApi {
+    @Test
+    fun `scene reader captures both states and eight switch assignments`() = runTest {
+        val api = FixtureApi()
+        val client = PrimeRemoteClient("headrushprime.local", api)
+
+        val snapshot = client.readScenes()
+
+        assertEquals("rig-1", snapshot?.rigId)
+        assertEquals((1..8).toSet(), snapshot?.switches?.keys)
+        assertEquals(14, snapshot?.switches?.getValue(1)?.a?.blocks?.size)
+        assertEquals("Pitch", snapshot?.switches?.getValue(1)?.a?.blocks?.first()?.blockId)
+        assertEquals("Pitch preset A", snapshot?.switches?.getValue(1)?.a?.blocks?.first()?.presetId)
+        assertEquals(SceneBlockMode.ON, snapshot?.switches?.getValue(1)?.a?.blocks?.first()?.mode)
+        assertEquals("Pitch preset B", snapshot?.switches?.getValue(1)?.b?.blocks?.first()?.presetId)
+        assertEquals("Original MIDI A", snapshot?.switches?.getValue(1)?.a?.midiOutPresetName)
+        assertTrue(api.paths.contains("/Evil/Engine/FootSwitch"))
+    }
+
+    @Test
+    fun `scene writer creates second state when needed and saves by explicit method`() = runTest {
+        val api = FixtureApi(oneStateScene = 1)
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        val original = client.readScenes()!!.switches.getValue(1)
+        val proposed = original.copy(
+            userLabel = "Pitch -5/-4",
+            numberOfStates = 2,
+            a = original.a.copy(blocks = original.a.blocks.map {
+                if (it.slot == 1) it.copy(presetId = "D -5", mode = SceneBlockMode.ON) else it
+            }),
+            b = original.b.copy(blocks = original.b.blocks.map {
+                if (it.slot == 1) it.copy(presetId = "D# -4", mode = SceneBlockMode.ON) else it
+            }),
+        )
+
+        assertTrue(client.writeScene(1, proposed))
+        assertTrue(client.saveRig())
+
+        assertEquals(listOf("createNewSceneState", "saveRig"), api.methods.map { it.second })
+        val written = api.data.getValue("/Evil/Engine/FootSwitch")
+        assertEquals(2, written["SceneNumberOfStates1"])
+        assertEquals("Pitch -5/-4", written["UserFootSwitchText1"])
+        assertEquals("D -5", written["Scene1Slot1Preset"])
+        assertEquals("D# -4", written["State2Scene1Slot1Preset"])
+        assertEquals("Original MIDI A", written["SceneMIDIOut1"])
+        assertEquals("Original MIDI B", written["State2SceneMIDIOut1"])
+    }
+
+    private class FixtureApi(
+        deviceName: String = "HeadRush Prime",
+        private val oneStateScene: Int? = null,
+    ) : PrimeRemoteApi {
         val paths = mutableListOf<String>()
-        private val data = mutableMapOf(
+        val data = mutableMapOf<String, Map<String, Any?>>(
             "/Evil/Gui" to mapOf("DeviceName" to deviceName, "AppVersion" to "5.2-test"),
             "/Evil/API/Rigs" to mapOf("loadedID" to "rig-1", "loadedName" to "Test rig"),
             "/Evil/API/Blocks" to mapOf("ModuleTypes" to listOf("Drop Tune", "Empty Slot", "Up Tune", "Unknown FX")),
@@ -73,11 +124,49 @@ class PrimeRemoteClientTest {
                 "ModuleType12" to 0,
                 "ModuleType14" to 3,
             ))
+            put("/Evil/Engine/FootSwitch", buildFootswitch(oneStateScene))
         }
+
+        val methods = mutableListOf<Pair<String, String>>()
 
         override suspend fun properties(path: String): Map<String, Any?> {
             paths += path
             return data[path] ?: throw PrimeRemoteException("No fixture for $path", 404)
+        }
+
+        override suspend fun putProperties(path: String, values: Map<String, Any?>): Boolean {
+            data[path] = (data[path] ?: return false) + values
+            return true
+        }
+
+        override suspend fun callMethod(path: String, method: String, arguments: List<Any?>): Any? {
+            methods += path to method
+            return true
+        }
+
+        private fun buildFootswitch(oneStateScene: Int?): Map<String, Any?> = buildMap {
+            (1..8).forEach { scene ->
+                put("ModeNew$scene", 2)
+                put("UserFootSwitchText$scene", "Original $scene")
+                put("Module$scene", "")
+                put("Operation$scene", "")
+                put("SceneNumberOfStates$scene", if (scene == oneStateScene) 1 else 2)
+                put("SceneState$scene", 0)
+                for (second in listOf(false, true)) {
+                    val prefix = if (second) "State2" else ""
+                    put("${prefix}MacroColour$scene", if (second) 2 else 1)
+                    put("${prefix}SceneDoubleSwitch$scene", 0)
+                    put("${prefix}ScenePathSwitch$scene", 0)
+                    put("${prefix}SceneMIDIOut$scene", if (second) "Original MIDI B" else "Original MIDI A")
+                    for (slot in 1..14) {
+                        val block = if (second) "State2Scene${scene}_${slot}" else "Scene${scene}_${slot}"
+                        val preset = if (second) "State2Scene${scene}Slot${slot}Preset" else "Scene${scene}Slot${slot}Preset"
+                        put("${block}_Effect", if (slot == 2) "Delay" else "Pitch")
+                        put("${block}_Mode", if (slot == 1 && !second) 1 else 0)
+                        put(preset, if (slot == 1) "Pitch preset ${if (second) "B" else "A"}" else "No Preset")
+                    }
+                }
+            }
         }
     }
 }

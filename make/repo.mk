@@ -16,10 +16,10 @@ repo-review-diff:
 	node scripts/repo-publish.mjs review-diff
 
 repo-review-critical:
-	node scripts/repo-publish.mjs review-files android/app/src/main/java/dev/kokizzu/headrushprime/MainActivity.kt android/app/src/main/java/dev/kokizzu/headrushprime/domain/PitchRecallCoordinator.kt android/app/src/main/java/dev/kokizzu/headrushprime/domain/SceneOverwriteService.kt android/app/src/main/java/dev/kokizzu/headrushprime/midi/AndroidMidiController.kt android/app/src/main/java/dev/kokizzu/headrushprime/remote/PrimeRemoteClient.kt android/app/src/test/java/dev/kokizzu/headrushprime/remote/PrimeRemoteClientTest.kt
+	node scripts/repo-publish.mjs review-files android/app/src/main/java/dev/kokizzu/headrushprime/MainActivity.kt android/app/src/main/java/dev/kokizzu/headrushprime/domain/PitchScenePlanBuilder.kt android/app/src/main/java/dev/kokizzu/headrushprime/domain/SceneOverwriteService.kt android/app/src/main/java/dev/kokizzu/headrushprime/remote/PrimeRemoteClient.kt android/app/src/test/java/dev/kokizzu/headrushprime/domain/PitchScenePlanBuilderTest.kt android/app/src/test/java/dev/kokizzu/headrushprime/domain/SceneOverwriteServiceTest.kt android/app/src/test/java/dev/kokizzu/headrushprime/remote/PrimeRemoteClientTest.kt
 
 repo-review-maintenance:
-	node scripts/repo-publish.mjs review-files android/app/src/main/java/dev/kokizzu/headrushprime/domain/SceneOverwriteService.kt android/app/src/main/java/dev/kokizzu/headrushprime/data/SceneBackupFileStore.kt android/app/src/test/java/dev/kokizzu/headrushprime/domain/SceneOverwriteServiceTest.kt
+	node scripts/repo-publish.mjs review-files android/app/src/main/java/dev/kokizzu/headrushprime/domain/PitchScenePlanBuilder.kt android/app/src/main/java/dev/kokizzu/headrushprime/domain/SceneOverwriteService.kt android/app/src/main/java/dev/kokizzu/headrushprime/data/SceneBackupFileStore.kt android/app/src/test/java/dev/kokizzu/headrushprime/domain/PitchScenePlanBuilderTest.kt android/app/src/test/java/dev/kokizzu/headrushprime/domain/SceneOverwriteServiceTest.kt
 
 repo-commit:
 	node scripts/repo-publish.mjs commit

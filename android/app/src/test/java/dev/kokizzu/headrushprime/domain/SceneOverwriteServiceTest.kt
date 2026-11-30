@@ -38,11 +38,19 @@ class SceneOverwriteServiceTest {
         assertEquals(SceneMaintenanceStatus.WRITE_FAILED, partial.status)
         assertEquals("backup-1", partial.backupId)
         assertEquals(listOf(1, 2), partial.completedWrites.toList())
-        assertTrue(partial.verifiedScenes.isEmpty())
+        assertEquals((1..2).toSet(), partial.verifiedScenes)
         assertEquals(original.switches[7], rig.snapshot.switches[7])
         assertEquals(original.switches[8], rig.snapshot.switches[8])
 
-        val restored = service.restore("backup-1", "rig-a")
+        rig.writes.clear()
+        val (restorePreview, restorePlan) = service.prepareRestore("backup-1", "rig-a")
+        assertEquals(SceneMaintenanceStatus.READY, restorePreview.status)
+        assertNotNull(restorePlan)
+        assertTrue(rig.writes.isEmpty())
+        assertEquals(original.switches[7], restorePlan!!.after.switches[7])
+        assertEquals(original.switches[8], restorePlan.after.switches[8])
+
+        val restored = service.restore(restorePlan)
         assertEquals(SceneMaintenanceStatus.RESTORED, restored.status)
         assertEquals((1..6).toSet(), restored.verifiedScenes)
         assertEquals(original, rig.snapshot)
@@ -92,6 +100,27 @@ class SceneOverwriteServiceTest {
         rig.writes.clear()
 
         val result = service.restore("backup-fw", "rig-a")
+
+        assertEquals(SceneMaintenanceStatus.STALE_PREVIEW, result.status)
+        assertTrue(rig.writes.isEmpty())
+    }
+
+    @Test
+    fun `restore rechecks the preview before writing`() = runTest {
+        val rig = FakeRig(original())
+        val backups = FakeBackups()
+        val service = SceneOverwriteService(rig, backups, newId = { "backup-stale-restore" })
+        val (_, overwritePlan) = service.prepare(proposed())
+        assertNotNull(overwritePlan)
+        assertEquals(SceneMaintenanceStatus.APPLIED, service.apply(overwritePlan!!).status)
+
+        val (preview, restorePlan) = service.prepareRestore("backup-stale-restore", "rig-a")
+        assertEquals(SceneMaintenanceStatus.READY, preview.status)
+        assertNotNull(restorePlan)
+        rig.writes.clear()
+        rig.snapshot = rig.snapshot.copy(rigName = "Changed after preview")
+
+        val result = service.restore(restorePlan!!)
 
         assertEquals(SceneMaintenanceStatus.STALE_PREVIEW, result.status)
         assertTrue(rig.writes.isEmpty())
