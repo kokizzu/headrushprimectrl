@@ -22,6 +22,7 @@ const allowed = [
   'android/app/src/test/java/dev/kokizzu/headrushprime/domain/PerformanceModelTest.kt',
   'android/app/src/test/java/dev/kokizzu/headrushprime/domain/PitchRecallCoordinatorTest.kt',
   'android/app/src/test/java/dev/kokizzu/headrushprime/domain/SceneOverwriteServiceTest.kt',
+  'android/app/src/test/java/dev/kokizzu/headrushprime/remote/PrimeRemoteClientTest.kt',
   'android/app/src/test/java/dev/kokizzu/headrushprime/remote/PrimeWebRemoteTest.kt',
   'make/android.mk',
   'make/repo.mk',
@@ -83,6 +84,10 @@ if (operation === 'stage') {
   cleanCheck();
   if (!file || !names.includes(file)) throw new Error(`Pass one staged path using FILE=<path>; staged paths: ${names.join(', ')}`);
   console.log(git(['diff', '--cached', '--no-ext-diff', '--', file]));
+} else if (operation === 'review-diff') {
+  verifyStagedPaths();
+  cleanCheck();
+  console.log(git(['diff', '--cached', '--no-ext-diff']));
 } else if (operation === 'review-files') {
   const files = process.argv.slice(3);
   const names = verifyStagedPaths();
@@ -106,5 +111,5 @@ if (operation === 'stage') {
   git(['push']);
   console.log('Pushed main to its tracked upstream.');
 } else {
-  throw new Error('usage: make repo-stage | repo-review | repo-review-file FILE=<path> | repo-commit | repo-push');
+  throw new Error('usage: make repo-stage | repo-review | repo-review-file FILE=<path> | repo-review-diff | repo-commit | repo-push');
 }

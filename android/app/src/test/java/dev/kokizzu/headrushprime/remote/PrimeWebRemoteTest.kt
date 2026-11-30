@@ -7,6 +7,7 @@ import org.junit.Test
 class PrimeWebRemoteTest {
     @Test
     fun `accepts device local host and private addresses`() {
+        assertEquals("headrushprime.local", PrimeWebRemote.normalizedHost("headrushprime.local"))
         assertEquals("headrushflexprime.local", PrimeWebRemote.normalizedHost("headrushflexprime.local"))
         assertEquals("192.168.1.20", PrimeWebRemote.normalizedHost("http://192.168.1.20/"))
         assertEquals("10.0.0.5", PrimeWebRemote.normalizedHost("10.0.0.5"))

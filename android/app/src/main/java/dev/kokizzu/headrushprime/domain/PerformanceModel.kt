@@ -35,7 +35,7 @@ data class AppPreferences(
     val selectedMidiDeviceId: Int? = null,
     val selectedMidiInputPort: Int = 0,
     val selectedMidiOutputPort: Int? = 0,
-    val primeHost: String = "headrushflexprime.local",
+    val primeHost: String = "headrushprime.local",
     val demoMode: Boolean = true,
 )
 

@@ -38,7 +38,8 @@ class PerformanceStore(context: Context) {
                 selectedMidiOutputPort = if (prefs.has("selectedMidiOutputPort") && !prefs.isNull("selectedMidiOutputPort")) {
                     prefs.optInt("selectedMidiOutputPort").coerceAtLeast(0)
                 } else null,
-                primeHost = prefs.optString("primeHost", "headrushflexprime.local"),
+                primeHost = prefs.optString("primeHost", "headrushprime.local")
+                    .let { if (it == "headrushflexprime.local") "headrushprime.local" else it },
                 demoMode = prefs.optBoolean("demoMode", false),
             ),
             selectedSongId = safeSong,

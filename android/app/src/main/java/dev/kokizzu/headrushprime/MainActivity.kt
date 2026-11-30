@@ -682,7 +682,7 @@ private fun DeviceSettingsDialog(
                 }
                 HorizontalDivider()
                 Text("HeadRush Remote · browser editor + read-only API", fontWeight = FontWeight.Bold)
-                OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("headrushflexprime.local or private IP") }, singleLine = true)
+                OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("headrushprime.local or private IP") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(onClick = {
                     onChange(preferences.copy(primeHost = host.trim()))
