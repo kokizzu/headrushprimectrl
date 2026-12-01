@@ -107,9 +107,74 @@ class PrimeRemoteClient(
             val path = "/Evil/Engine/FootSwitch"
             val before = api.properties(path)
             val currentStates = before.intProperty("SceneNumberOfStates$scene", required = true)!!
+            var setupStarted = false
+            val sceneKeys = setOf(
+                "ModeNew$scene", "UserFootSwitchText$scene", "SceneNumberOfStates$scene", "Module$scene", "Operation$scene",
+                "SceneDoubleSwitch$scene", "State2SceneDoubleSwitch$scene", "ScenePathSwitch$scene", "State2ScenePathSwitch$scene",
+                "MacroColour$scene", "State2MacroColour$scene", "SceneMIDIOut$scene", "State2SceneMIDIOut$scene",
+            )
+            val sceneProperty = Regex("^(State2)?Scene${scene}_[0-9]+_Mode$")
+            val presetProperty = Regex("^(State2)?Scene${scene}Slot[0-9]+Preset$")
+            val originalValues = before.filterKeys { it in sceneKeys || sceneProperty.matches(it) || presetProperty.matches(it) }
+
+            suspend fun rollbackSetup(): Boolean {
+                if (!setupStarted || currentRigId() != rigId || originalValues.isEmpty()) return false
+                if (!api.putProperties(path, originalValues)) return false
+                repeat(10) { attempt ->
+                    if (attempt > 0) delay(100)
+                    if (currentRigId() != rigId) return false
+                    val readback = api.properties(path)
+                    if (originalValues.all { (key, value) -> readback[key] == value }) return true
+                }
+                return false
+            }
+
+            try {
             if (configuration.numberOfStates == 2 && currentStates < 2) {
+                if (before.intProperty("ModeNew$scene", required = true) != 2) {
+                    val firstState = buildMap<String, Any?> {
+                        put("ModeNew$scene", 2)
+                        put("UserFootSwitchText$scene", configuration.userLabel)
+                        put("SceneNumberOfStates$scene", 1)
+                        put("Module$scene", configuration.module)
+                        put("Operation$scene", configuration.operation)
+                        writeState(scene, "", configuration.a)
+                    }
+                    setupStarted = true
+                    if (currentRigId() != rigId || !api.putProperties(path, firstState)) {
+                        throw PrimeRemoteException("Prime did not accept switch $scene as a one-state scene")
+                    }
+                    var firstStateReady = false
+                    for (attempt in 0 until 10) {
+                        if (attempt > 0) delay(100)
+                        if (currentRigId() != rigId) throw PrimeRemoteException("Active rig changed while switch $scene was being prepared")
+                        val readback = api.properties(path)
+                        if (readback.intProperty("ModeNew$scene", required = true) == 2 &&
+                            readback.intProperty("SceneNumberOfStates$scene", required = true) == 1) {
+                            firstStateReady = true
+                            break
+                        }
+                    }
+                    if (!firstStateReady) throw PrimeRemoteException("Prime did not confirm the first scene state on switch $scene")
+                }
+                if (currentRigId() != rigId) throw PrimeRemoteException("Active rig changed before adding state B to switch $scene")
+                setupStarted = true
                 val created = api.callMethod(path, "createNewSceneState", listOf(scene - 1, 0))
-                if (created == false) return@withContext false
+                if (created == false) throw PrimeRemoteException("Prime refused to create state B on switch $scene")
+                if (currentRigId() != rigId || !api.putProperties(path, mapOf("SceneNumberOfStates$scene" to 2))) {
+                    throw PrimeRemoteException("Prime did not accept the two-state assignment for switch $scene")
+                }
+                var secondStateReady = false
+                for (attempt in 0 until 10) {
+                    if (attempt > 0) delay(100)
+                    if (currentRigId() != rigId) throw PrimeRemoteException("Active rig changed while state B was being created on switch $scene")
+                    val readback = api.properties(path)
+                    if ((readback.intProperty("SceneNumberOfStates$scene", required = true) ?: 0) >= 2) {
+                        secondStateReady = true
+                        break
+                    }
+                }
+                if (!secondStateReady) throw PrimeRemoteException("Prime did not confirm state B on switch $scene")
             }
             val properties = buildMap<String, Any?> {
                 put("ModeNew$scene", configuration.mode)
@@ -122,8 +187,17 @@ class PrimeRemoteClient(
                     if (configuration.numberOfStates == 2) writeState(scene, "State2", configuration.b)
                 }
             }
-            if (currentRigId() != rigId || !api.putProperties(path, properties)) return@withContext false
+            if (currentRigId() != rigId) return@withContext false
+            if (!api.putProperties(path, properties)) throw PrimeRemoteException("Prime rejected the scene write on switch $scene")
             currentRigId() == rigId
+            } catch (error: Exception) {
+                if (setupStarted) {
+                    val restored = runCatching { rollbackSetup() }.getOrDefault(false)
+                    if (!restored) throw PrimeRemoteException("${error.message}; original switch $scene assignment could not be confirmed after rollback")
+                    throw PrimeRemoteException("${error.message}; original switch $scene assignment was restored")
+                }
+                throw error
+            }
         }.getOrDefault(false)
     }
 

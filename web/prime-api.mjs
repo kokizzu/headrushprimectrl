@@ -211,9 +211,73 @@ export class PrimeRemoteClient {
     const path = '/Evil/Engine/FootSwitch';
     const before = await this.properties(path);
     const states = numberValue(before[`SceneNumberOfStates${scene}`], 1);
-    if (configuration.numberOfStates === 2 && states < 2) {
-      const created = await this.callMethod(path, 'createNewSceneState', [scene - 1, 0]);
-      if (created === false) return false;
+    let setupStarted = false;
+    const sceneProperty = new RegExp(`^(?:ModeNew|UserFootSwitchText|SceneNumberOfStates|Module|Operation|(?:State2)?(?:SceneDoubleSwitch|ScenePathSwitch|MacroColour|SceneMIDIOut))${scene}$|^(?:State2)?Scene${scene}_(?:[1-9]|1[0-4])_Mode$|^(?:State2)?Scene${scene}Slot(?:[1-9]|1[0-4])Preset$`);
+    const originalValues = Object.fromEntries(Object.entries(before).filter(([key]) => sceneProperty.test(key)));
+    const rollbackSetup = async () => {
+      if (!setupStarted || await this.currentRigId() !== rigId || !Object.keys(originalValues).length) return false;
+      if (!(await this.putProperties(path, originalValues))) return false;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+        if (await this.currentRigId() !== rigId) return false;
+        const readback = await this.properties(path);
+        if (Object.entries(originalValues).every(([key, value]) => stableStringify(readback[key]) === stableStringify(value))) return true;
+      }
+      return false;
+    };
+
+    if (configuration.mode === 2 && configuration.numberOfStates === 2 && states < 2) {
+      try {
+        if (numberValue(before[`ModeNew${scene}`], 0) !== 2) {
+          const firstState = {
+            [`ModeNew${scene}`]: 2,
+            [`UserFootSwitchText${scene}`]: configuration.userLabel,
+            [`SceneNumberOfStates${scene}`]: 1,
+            [`Module${scene}`]: configuration.module,
+            [`Operation${scene}`]: configuration.operation,
+          };
+          writeSceneState(firstState, scene, '', configuration.a);
+          setupStarted = true;
+          if (await this.currentRigId() !== rigId || !(await this.putProperties(path, firstState))) throw new PrimeRemoteError(`Could not prepare switch ${scene} as a scene`);
+          let firstStateReady = false;
+          for (let attempt = 0; attempt < 10; attempt++) {
+            if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+            if (await this.currentRigId() !== rigId) throw new PrimeRemoteError(`Active rig changed while switch ${scene} was being prepared`);
+            const readback = await this.properties(path);
+            if (numberValue(readback[`ModeNew${scene}`], 0) === 2 && numberValue(readback[`SceneNumberOfStates${scene}`], 1) === 1) {
+              firstStateReady = true;
+              break;
+            }
+          }
+          if (!firstStateReady) throw new PrimeRemoteError(`Switch ${scene} did not confirm its first scene state`);
+        }
+
+        if (await this.currentRigId() !== rigId) throw new PrimeRemoteError(`Active rig changed before adding state B to switch ${scene}`);
+        setupStarted = true;
+        const created = await this.callMethod(path, 'createNewSceneState', [scene - 1, 0]);
+        if (created === false) throw new PrimeRemoteError(`Prime refused to create state B on switch ${scene}`);
+        if (await this.currentRigId() !== rigId || !(await this.putProperties(path, { [`SceneNumberOfStates${scene}`]: 2 }))) {
+          throw new PrimeRemoteError(`Prime did not accept the two-state assignment for switch ${scene}`);
+        }
+        let secondStateReady = false;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+          if (await this.currentRigId() !== rigId) throw new PrimeRemoteError(`Active rig changed while switch ${scene} state B was being created`);
+          const readback = await this.properties(path);
+          if (numberValue(readback[`SceneNumberOfStates${scene}`], 1) >= 2) {
+            secondStateReady = true;
+            break;
+          }
+        }
+        if (!secondStateReady) throw new PrimeRemoteError(`Switch ${scene} did not confirm state B`);
+      } catch (error) {
+        if (setupStarted) {
+          const restored = await rollbackSetup().catch(() => false);
+          if (!restored) throw new PrimeRemoteError(`${error.message}; original switch ${scene} assignment could not be confirmed after rollback`);
+          throw new PrimeRemoteError(`${error.message}; original switch ${scene} assignment was restored`);
+        }
+        throw error;
+      }
     }
     const values = {
       [`ModeNew${scene}`]: configuration.mode,
@@ -226,7 +290,17 @@ export class PrimeRemoteClient {
       writeSceneState(values, scene, '', configuration.a);
       if (configuration.numberOfStates === 2) writeSceneState(values, scene, 'State2', configuration.b);
     }
-    if (await this.currentRigId() !== rigId || !(await this.putProperties(path, values))) return false;
+    if (await this.currentRigId() !== rigId) return false;
+    try {
+      if (!(await this.putProperties(path, values))) throw new PrimeRemoteError(`Prime rejected the scene write on switch ${scene}`);
+    } catch (error) {
+      if (setupStarted) {
+        const restored = await rollbackSetup().catch(() => false);
+        if (!restored) throw new PrimeRemoteError(`${error.message}; original switch ${scene} assignment could not be confirmed after rollback`);
+        throw new PrimeRemoteError(`${error.message}; original switch ${scene} assignment was restored`);
+      }
+      throw error;
+    }
     return (await this.currentRigId()) === rigId;
   }
 
@@ -269,53 +343,122 @@ export class PrimeRemoteClient {
     const rigId = expectedRigId || connection.rigId;
     if (connection.rigId !== rigId) throw new PrimeRemoteError('Active rig changed before scene activation');
     const path = '/Evil/Engine/FootSwitch';
-    const before = await this.properties(path);
-    const mode = numberValue(before[`ModeNew${switchNumber}`], 0);
-    const count = numberValue(before[`SceneNumberOfStates${switchNumber}`], 1);
+    let observed = await this.properties(path);
+    const mode = numberValue(observed[`ModeNew${switchNumber}`], 0);
+    const count = numberValue(observed[`SceneNumberOfStates${switchNumber}`], 1);
     if (mode !== 2) throw new PrimeRemoteError(`Switch ${switchNumber} is not configured as a scene switch`);
     if (side === 'B' && count !== 2) throw new PrimeRemoteError(`Switch ${switchNumber} does not have a state B`);
     if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed before scene activation; no command was sent');
-    await this.putProperties(path, {
-      [`SceneState${switchNumber}`]: side === 'A' ? 0 : 1,
-      [`SceneActive${switchNumber}`]: true,
-    });
-
-    let observed = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
-      if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed during scene activation');
-      observed = await this.properties(path);
-      const stateMatches = numberValue(observed[`SceneState${switchNumber}`], -1) === (side === 'A' ? 0 : 1);
-      const lastScene = numberValue(observed.LastScene, -1);
-      const lastState = numberValue(observed.LastSceneState, -1);
-      const activeSwitches = Array.from({ length: 8 }, (_, index) => index + 1)
-        .filter((number) => observed[`SceneActive${number}`] === true);
-      const activeMatches = activeSwitches.length === 1 && activeSwitches[0] === switchNumber;
-      const lastPositionMatches = lastScene < 0 || (lastScene === switchNumber - 1 && lastState === (side === 'A' ? 0 : 1));
-      if (stateMatches && activeMatches && lastPositionMatches) {
-        return {
-          switchNumber,
-          side,
-          rigId,
-          confirmed: true,
-          evidence: lastScene < 0 ? 'scene-active-and-state-readback' : 'last-scene-and-state-readback',
-          ...(lastScene < 0 ? {} : { lastScene: { switchNumber: lastScene + 1, side: lastState === 0 ? 'A' : 'B' } }),
-        };
-      }
-    }
-    const stateValue = numberValue(observed?.[`SceneState${switchNumber}`], -1);
-    const activeValue = observed?.[`SceneActive${switchNumber}`];
-    const last = numberValue(observed?.LastScene, -1);
-    const lastSide = numberValue(observed?.LastSceneState, -1);
-    return {
+    const targetState = side === 'A' ? 0 : 1;
+    const activeSwitches = (snapshot) => Array.from({ length: 8 }, (_, index) => index + 1)
+      .filter((number) => snapshot[`SceneActive${number}`] === true);
+    const isConfirmed = (snapshot) => {
+      const stateMatches = numberValue(snapshot[`SceneState${switchNumber}`], -1) === targetState;
+      const last = numberValue(snapshot.LastScene, -1);
+      const lastSide = numberValue(snapshot.LastSceneState, -1);
+      const active = activeSwitches(snapshot);
+      const lastMatches = last === switchNumber - 1 && lastSide === targetState;
+      const activeMatches = last < 0 && active.length === 1 && active[0] === switchNumber;
+      return stateMatches && (lastMatches || activeMatches);
+    };
+    const confirmedResult = (snapshot) => {
+      const last = numberValue(snapshot.LastScene, -1);
+      const lastSide = numberValue(snapshot.LastSceneState, -1);
+      return {
+        switchNumber,
+        side,
+        rigId,
+        confirmed: true,
+        evidence: last < 0 ? 'scene-active-and-state-readback' : 'last-scene-and-state-readback',
+        ...(last < 0 ? {} : { lastScene: { switchNumber: last + 1, side: lastSide === 0 ? 'A' : 'B' } }),
+      };
+    };
+    const unconfirmedResult = (snapshot, message = null) => ({
       switchNumber,
       side,
       rigId,
       confirmed: false,
-      stateReadback: stateValue === (side === 'A' ? 0 : 1),
-      activeReadback: activeValue === true,
-      message: `Prime read back scene selection state=${stateValue}, active=${String(activeValue)}, lastScene=${last}, lastState=${lastSide}; active execution is unconfirmed and no retry was sent.`,
+      stateReadback: numberValue(snapshot[`SceneState${switchNumber}`], -1) === targetState,
+      activeReadback: activeSwitches(snapshot).includes(switchNumber),
+      message: message || `Prime read back scene selection state=${numberValue(snapshot[`SceneState${switchNumber}`], -1)}, active=${String(snapshot[`SceneActive${switchNumber}`])}, lastScene=${numberValue(snapshot.LastScene, -1)}, lastState=${numberValue(snapshot.LastSceneState, -1)}; execution is unconfirmed.`,
+    });
+    if (isConfirmed(observed)) {
+      return confirmedResult(observed);
+    }
+
+    const activateOnce = async () => {
+      const beforeLast = numberValue(observed.LastScene, -1);
+      const beforeLastState = numberValue(observed.LastSceneState, -1);
+      if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed before scene activation; no press was sent');
+      if (!(await this.putProperties(path, { [`SceneActive${switchNumber}`]: false }))) {
+        throw new PrimeRemoteError('Prime rejected the scene release; no activation was sent');
+      }
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+        if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed while releasing the scene switch');
+        observed = await this.properties(path);
+        if (observed[`SceneActive${switchNumber}`] === false) break;
+      }
+      if (observed[`SceneActive${switchNumber}`] !== false) {
+        return { result: unconfirmedResult(observed, `Prime did not confirm release of switch ${switchNumber}; no activation was sent.`) };
+      }
+
+      if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed before scene activation; no press was sent');
+      if (!(await this.putProperties(path, { [`SceneActive${switchNumber}`]: true }))) {
+        throw new PrimeRemoteError('Prime rejected the scene activation; readback is unconfirmed');
+      }
+      for (let attempt = 0; attempt < 20; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+        if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed during scene activation');
+        observed = await this.properties(path);
+        if (isConfirmed(observed)) return confirmedResult(observed);
+        const last = numberValue(observed.LastScene, -1);
+        const lastSide = numberValue(observed.LastSceneState, -1);
+        const positionChanged = last !== beforeLast || lastSide !== beforeLastState;
+        if (positionChanged && last >= 0 && last !== switchNumber - 1) {
+          return { result: unconfirmedResult(observed, `Prime activated unexpected scene ${last + 1}${numberValue(observed.LastSceneState, -1) === 0 ? 'A' : 'B'} while requesting switch ${switchNumber}${side}. No further command was sent.`) };
+        }
+        if (last === switchNumber - 1 && observed[`SceneActive${switchNumber}`] === true) break;
+        if (last < 0 && activeSwitches(observed).length === 1 && activeSwitches(observed)[0] === switchNumber) break;
+      }
+      const selectedScene = numberValue(observed.LastScene, -1) === switchNumber - 1
+        || (numberValue(observed.LastScene, -1) < 0 && activeSwitches(observed).length === 1 && activeSwitches(observed)[0] === switchNumber);
+      if (!selectedScene) return { result: unconfirmedResult(observed, `Prime did not confirm activation of switch ${switchNumber}; no scene-side change was sent.`) };
+      return { selected: true };
     };
+
+    const selectRequestedSide = async () => {
+      if (numberValue(observed[`SceneState${switchNumber}`], -1) !== targetState) {
+        if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed before selecting the requested scene side');
+        if (!(await this.putProperties(path, { [`SceneState${switchNumber}`]: targetState }))) {
+          throw new PrimeRemoteError('Prime rejected the requested scene side; scene activation is unconfirmed');
+        }
+        for (let attempt = 0; attempt < 10; attempt++) {
+          if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+          if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed while selecting the requested scene side');
+          observed = await this.properties(path);
+          if (isConfirmed(observed)) return true;
+        }
+      }
+      return isConfirmed(observed);
+    };
+
+    if (observed[`SceneActive${switchNumber}`] === true) {
+      if (await selectRequestedSide()) return confirmedResult(observed);
+    }
+
+    const firstActivation = await activateOnce();
+    if (firstActivation.result) return firstActivation.result;
+    if (isConfirmed(observed)) return confirmedResult(observed);
+    if (!firstActivation.selected) return unconfirmedResult(observed);
+    if (await selectRequestedSide()) return confirmedResult(observed);
+
+    // The selected switch and requested side were both read back before this
+    // single follow-up activation. Never retry again without fresh evidence.
+    const secondActivation = await activateOnce();
+    if (secondActivation.result) return secondActivation.result;
+    if (isConfirmed(observed)) return confirmedResult(observed);
+    return unconfirmedResult(observed);
   }
 
   async pressFootswitch(switchNumber, expectedRigId) {
@@ -332,10 +475,15 @@ export class PrimeRemoteClient {
     if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed before footswitch press; no command was sent');
     const lastScene = numberValue(before.LastScene, -1);
     const lastState = numberValue(before.LastSceneState, -1);
+    const storedState = numberValue(before[`SceneState${switchNumber}`], 0);
     const currentState = lastScene === switchNumber - 1 && (lastState === 0 || lastState === 1)
       ? lastState
-      : numberValue(before[`SceneState${switchNumber}`], 0);
-    const side = stateCount === 2 && currentState === 0 ? 'B' : 'A';
+      : storedState;
+    const sameSceneActive = lastScene === switchNumber - 1
+      ? lastState === currentState
+      : lastScene < 0 && before[`SceneActive${switchNumber}`] === true;
+    const targetState = stateCount === 2 && sameSceneActive ? (currentState === 0 ? 1 : 0) : storedState;
+    const side = stateCount === 2 && targetState === 1 ? 'B' : 'A';
     return this.activateSceneState(switchNumber, side, rigId);
   }
 

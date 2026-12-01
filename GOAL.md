@@ -5,11 +5,14 @@ Build an installable, offline-first Android tablet controller for the full-size 
 ## Resumed feedback progress
 
 - [x] Use the Prime's leftmost 2×3 switches in physical order 1/2/3/5/6/7 for the six adjacent pitch pairs; switch 1 starts at D/D♯ for playing root G.
-- [x] Assign switch 4 to Acoust Sim and switch 8 to the first distortion effect in chain order (D1 Dist on the connected rig), without changing either effect's current off state.
+- [x] Assign switch 4 to Acoust Sim and switch 8 to the first distortion effect in chain order (D1 Dist on the connected rig), preserving both effects' current states.
 - [x] Use green for pitch state A and lime for state B. The browser does not require Web MIDI and attempts its Prime Remote connection automatically; Android attempts Remote on startup and falls back from `headrushprime.local` to the Prime's currently verified private IP `192.168.1.202`.
 - [x] Review and restore all eight switch assignments, reuse identical backups, offer confirmed backup deletion, and safely resume an interrupted operation only after reading the live before/after state.
 - [x] Build and install the APK; web and Android unit suites pass. Apply and read back the requested layout on the full-size Prime, firmware 5.2.0.2a405ee.
 - [x] Confirm Android auto-connect on cold start from device logcat: the full-size Prime_5520, firmware 5.2.0.2a405ee, and all 14 effect slots were read at `192.168.1.202`.
+- [x] Confirm the physical neutral-to-D♯ sequence: switch 3B read both pitch effects OFF; switch 1B read Drop Tune `+ Down 4` ON and Up Tune OFF.
+- [x] Toggle Acoust Sim on slot 5 and D1 Dist on slot 6 through the bridge, confirm both opposite states by readback, then restore Acoust Sim OFF and D1 Dist ON.
+- [x] Reduce Android control text padding, rebuild and reinstall the APK over direct USB.
 - [ ] Unlock the itel to verify pitch recall, effect switching and backup restore from the Android UI against the pedal.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)

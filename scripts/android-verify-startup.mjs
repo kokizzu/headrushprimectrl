@@ -29,6 +29,12 @@ if (devices.length !== 1 || !/itel/i.test(devices[0].details)) {
 const [device] = devices;
 const serialArgs = ['-s', device.serial];
 run([...serialArgs, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
+const display = run([...serialArgs, 'shell', 'wm', 'size']).match(/Physical size: (\d+)x(\d+)/);
+if (!display) throw new Error('Could not read the itel display size for the ordinary lock-screen swipe');
+const width = Number(display[1]);
+const height = Number(display[2]);
+run([...serialArgs, 'shell', 'input', 'swipe', String(Math.floor(width / 2)), String(Math.floor(height * 0.9)), String(Math.floor(width / 2)), String(Math.floor(height * 0.15)), '350']);
+await new Promise((resolve) => setTimeout(resolve, 800));
 run([...serialArgs, 'shell', 'am', 'force-stop', 'dev.kokizzu.headrushprime']);
 console.log(run([...serialArgs, 'shell', 'am', 'start', '-n', 'dev.kokizzu.headrushprime/.MainActivity']).trim());
 await new Promise((resolve) => setTimeout(resolve, 5000));

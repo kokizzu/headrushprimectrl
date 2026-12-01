@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +30,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material3.Button as MaterialButton
+import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
@@ -129,6 +132,26 @@ private val Panel = Color(0xFF1A2028)
 private val PanelRaised = Color(0xFF242C36)
 private val Accent = Color(0xFF50C8B2)
 private val SoftText = Color(0xFFB6C1CD)
+private val CompactButtonPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+
+@Composable
+private fun Button(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    colors: ButtonColors = ButtonDefaults.buttonColors(),
+    contentPadding: PaddingValues = CompactButtonPadding,
+    content: @Composable RowScope.() -> Unit,
+) {
+    MaterialButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        colors = colors,
+        contentPadding = contentPadding,
+        content = content,
+    )
+}
 
 @Composable
 private fun PrimeControllerApp(context: Context) {
@@ -269,7 +292,7 @@ private fun PrimeControllerApp(context: Context) {
                         selectedSong?.let { song ->
                             Text(song.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             song.roots.forEachIndexed { index, root ->
-                                Button(onClick = { performanceTap(root) }, modifier = Modifier.height(48.dp), contentPadding = ButtonDefaults.ContentPadding) {
+                                Button(onClick = { performanceTap(root) }, modifier = Modifier.height(48.dp)) {
                                     Text("${index + 1} · ${root.label}")
                                 }
                             }
@@ -286,7 +309,6 @@ private fun PrimeControllerApp(context: Context) {
                                         onClick = { performanceTap(note) },
                                         modifier = Modifier.weight(1f).height(62.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = if (selectedSong?.roots?.contains(note) == true) Color(0xFF315B58) else PanelRaised),
-                                        contentPadding = ButtonDefaults.ContentPadding,
                                     ) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Text(note.label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -666,7 +688,7 @@ private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: ()
         Modifier.fillMaxWidth().background(if (selected) Color(0xFF2B4947) else PanelRaised, RoundedCornerShape(8.dp)).padding(start = 3.dp, end = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(song.name, Modifier.weight(1f).clickable(onClick = onTap).padding(horizontal = 8.dp, vertical = 12.dp), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(song.name, Modifier.weight(1f).clickable(onClick = onTap).padding(horizontal = 6.dp, vertical = 6.dp), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
         TextButtonLabel("✎", "Edit ${song.name}", onEdit)
         TextButtonLabel("×", "Delete ${song.name}", onDelete)
     }
@@ -674,7 +696,7 @@ private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: ()
 
 @Composable
 private fun TextButtonLabel(label: String, description: String, onClick: () -> Unit) {
-    Button(onClick = onClick, modifier = Modifier.sizeIn(minWidth = 42.dp, minHeight = 48.dp), contentPadding = ButtonDefaults.ContentPadding) {
+    Button(onClick = onClick, modifier = Modifier.sizeIn(minWidth = 42.dp, minHeight = 48.dp)) {
         Text(label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
     }
 }
@@ -702,7 +724,6 @@ private fun EffectButton(slot: EffectSlot, modifier: Modifier = Modifier, onClic
             SlotState.EMPTY -> Color(0xFF20242A)
             SlotState.UNKNOWN -> Color(0xFF30343A)
         }),
-        contentPadding = ButtonDefaults.ContentPadding,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("${slot.number} ${slot.name ?: "Unread slot"}", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -724,7 +745,7 @@ private fun NotePicker(value: Note, onSelect: (Note) -> Unit) {
 
 @Composable
 private fun SmallButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick = onClick, enabled = enabled, modifier = Modifier.height(48.dp), contentPadding = ButtonDefaults.ContentPadding) { Text(label, fontSize = 12.sp) }
+    Button(onClick = onClick, enabled = enabled, modifier = Modifier.height(48.dp)) { Text(label, fontSize = 12.sp) }
 }
 
 @Composable

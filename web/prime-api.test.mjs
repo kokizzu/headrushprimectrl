@@ -194,7 +194,7 @@ test('compressed SQLite backup and operation state reopen exactly', () => {
   }
 });
 
-function mockPrime({ sceneFeedback = true, activeFeedback = true } = {}) {
+function mockPrime({ sceneFeedback = true, activeFeedback = true, createStateAfterReads = 0 } = {}) {
   const moduleTypes = ['Empty', 'Drop Tune', 'Up Tune', 'Empty', 'Acoust Sim', 'D1 Dist', 'DC Distort', 'Empty', 'Flanger', 'AIR Reverb', 'Chorus', 'Amp', 'Cab', 'Volume'];
   const chain = Object.fromEntries(moduleTypes.map((_, index) => [`ModuleType${index + 1}`, index]));
   const blocks = Object.fromEntries(moduleTypes.map((name) => [name.replaceAll(' ', '_'), { Bypass: ['Drop Tune', 'Up Tune', 'Acoust Sim', 'D1 Dist', 'DC Distort', 'Flanger', 'AIR Reverb', 'Chorus'].includes(name) }]));
@@ -202,6 +202,7 @@ function mockPrime({ sceneFeedback = true, activeFeedback = true } = {}) {
     LastScene: -1,
     LastSceneState: 0,
   };
+  let pendingStateCreation = null;
   for (let number = 1; number <= 8; number++) {
     footswitch[`ModeNew${number}`] = number === 4 || number === 8 ? 0 : 2;
     footswitch[`Module${number}`] = number === 4 ? 'Chorus' : number === 8 ? 'AIR Reverb' : 'Drop Tune';
@@ -242,18 +243,39 @@ function mockPrime({ sceneFeedback = true, activeFeedback = true } = {}) {
     if (endpoint === '/object-properties/Evil/Engine/Patch/Chain') return response(chain);
     if (endpoint === '/object-properties/Evil/Engine/FootSwitch') {
       if (method === 'PUT') {
-        Object.assign(footswitch, body);
-        if (!activeFeedback) {
-          for (let number = 1; number <= 8; number++) if (body[`SceneActive${number}`] === true) footswitch[`SceneActive${number}`] = false;
+        const wasActive = Object.fromEntries(Array.from({ length: 8 }, (_, index) => {
+          const number = index + 1;
+          return [number, footswitch[`SceneActive${number}`] === true];
+        }));
+        const pendingCountKey = pendingStateCreation && `SceneNumberOfStates${pendingStateCreation.scene}`;
+        const delayedCount = pendingStateCreation?.scene && body[pendingCountKey] === 2 && pendingStateCreation.remaining !== 0;
+        Object.assign(footswitch, delayedCount ? { ...body, [pendingCountKey]: footswitch[pendingCountKey] } : body);
+        if (pendingStateCreation?.scene && body[pendingCountKey] === 2) {
+          pendingStateCreation.waitingForCount = true;
+          if (!delayedCount) pendingStateCreation = null;
+        } else if (pendingStateCreation?.scene && body[pendingCountKey] === 1) {
+          pendingStateCreation = null;
         }
-        if (sceneFeedback) {
-          for (let number = 1; number <= 8; number++) if (body[`SceneActive${number}`] === true) {
-            for (let active = 1; active <= 8; active++) footswitch[`SceneActive${active}`] = active === number;
+        for (let number = 1; number <= 8; number++) if (`SceneState${number}` in body && footswitch[`SceneActive${number}`] === true && sceneFeedback) {
+          footswitch.LastScene = number - 1;
+          footswitch.LastSceneState = footswitch[`SceneState${number}`];
+        }
+        for (let number = 1; number <= 8; number++) if (body[`SceneActive${number}`] === true && !wasActive[number]) {
+          if (footswitch.LastScene !== number - 1) footswitch[`SceneState${number}`] = 0;
+          for (let active = 1; active <= 8; active++) footswitch[`SceneActive${active}`] = activeFeedback && active === number;
+          if (sceneFeedback) {
             footswitch.LastScene = number - 1;
             footswitch.LastSceneState = footswitch[`SceneState${number}`];
           }
         }
         return response({});
+      }
+      if (pendingStateCreation?.waitingForCount && pendingStateCreation.remaining >= 0) {
+        pendingStateCreation.remaining--;
+        if (pendingStateCreation.remaining < 0) {
+          footswitch[`SceneNumberOfStates${pendingStateCreation.scene}`] = 2;
+          pendingStateCreation = null;
+        }
       }
       return response(footswitch);
     }
@@ -265,7 +287,12 @@ function mockPrime({ sceneFeedback = true, activeFeedback = true } = {}) {
       return response(properties);
     }
     if (endpoint.startsWith('/object-method/Evil/Engine/FootSwitch/')) {
-      if (endpoint.endsWith('/createNewSceneState')) return response({ methodReturnValue: true });
+      if (endpoint.endsWith('/createNewSceneState')) {
+        const scene = Number(body.arguments?.[0]) + 1;
+        if (footswitch[`ModeNew${scene}`] !== 2) return response({ methodReturnValue: false });
+        pendingStateCreation = { scene, remaining: createStateAfterReads, waitingForCount: false };
+        return response({ methodReturnValue: true });
+      }
       return response({ methodReturnValue: true });
     }
     if (endpoint === '/object-method/Evil/API/Rigs/saveRig') return response({ methodReturnValue: true });
@@ -285,7 +312,7 @@ test('browser direct effect control sets a requested state and confirms it by re
   assert.equal(result.changed, true);
 });
 
-test('browser scene recall targets physical 2x3 switches and confirms direct Prime readback', async () => {
+test('browser scene recall activates the target switch and confirms the requested side', async () => {
   const mock = mockPrime();
   const result = await mock.client.activateSceneState(7, 'B', 'rig-1');
 
@@ -293,6 +320,47 @@ test('browser scene recall targets physical 2x3 switches and confirms direct Pri
   assert.equal(mock.footswitch.SceneState7, 1);
   assert.equal(mock.footswitch.SceneActive7, true);
   assert.equal(mock.footswitch.LastScene, 6);
+  assert.deepEqual(mock.calls.filter((call) => call.method === 'PUT' && call.endpoint === '/object-properties/Evil/Engine/FootSwitch').map((call) => call.body), [
+    { SceneActive7: false },
+    { SceneActive7: true },
+    { SceneState7: 1 },
+  ]);
+});
+
+test('browser scene recall selects the requested side after a new switch starts on A', async () => {
+  const mock = mockPrime();
+  mock.footswitch.SceneState7 = 1;
+  mock.footswitch.LastScene = 0;
+  mock.footswitch.LastSceneState = 1;
+  mock.footswitch.SceneActive1 = true;
+
+  const result = await mock.client.activateSceneState(7, 'B', 'rig-1');
+
+  assert.equal(result.confirmed, true);
+  assert.equal(mock.footswitch.SceneState7, 1);
+  assert.equal(mock.footswitch.LastScene, 6);
+  assert.deepEqual(mock.calls.filter((call) => call.method === 'PUT' && call.endpoint === '/object-properties/Evil/Engine/FootSwitch').map((call) => call.body), [
+    { SceneActive7: false },
+    { SceneActive7: true },
+    { SceneState7: 1 },
+  ]);
+});
+
+test('browser scene recall changes sides on the already active switch and confirms readback', async () => {
+  const mock = mockPrime();
+  mock.footswitch.SceneState1 = 0;
+  mock.footswitch.LastScene = 0;
+  mock.footswitch.LastSceneState = 0;
+  mock.footswitch.SceneActive1 = true;
+
+  const result = await mock.client.activateSceneState(1, 'B', 'rig-1');
+
+  assert.equal(result.confirmed, true);
+  assert.equal(mock.footswitch.SceneState1, 1);
+  assert.equal(mock.footswitch.LastSceneState, 1);
+  assert.deepEqual(mock.calls.filter((call) => call.method === 'PUT' && call.endpoint === '/object-properties/Evil/Engine/FootSwitch').map((call) => call.body), [
+    { SceneState1: 1 },
+  ]);
 });
 
 test('browser scene recall does not retry or claim confirmation when active feedback is unavailable', async () => {
@@ -300,9 +368,9 @@ test('browser scene recall does not retry or claim confirmation when active feed
   const result = await mock.client.activateSceneState(1, 'B', 'rig-1');
 
   assert.equal(result.confirmed, false);
-  assert.equal(result.stateReadback, true);
-  assert.match(result.message, /unconfirmed/);
-  assert.equal(mock.calls.filter((call) => call.endpoint === '/object-properties/Evil/Engine/FootSwitch' && call.method === 'PUT').length, 1);
+  assert.equal(result.stateReadback, false);
+  assert.match(result.message, /no scene-side change was sent/);
+  assert.equal(mock.calls.filter((call) => call.endpoint === '/object-properties/Evil/Engine/FootSwitch' && call.method === 'PUT').length, 2);
 });
 
 test('browser footswitch press confirms the active state from Prime scene readback', async () => {
@@ -310,12 +378,12 @@ test('browser footswitch press confirms the active state from Prime scene readba
   const result = await mock.client.pressFootswitch(7, 'rig-1');
 
   assert.equal(result.confirmed, true);
-  assert.equal(result.side, 'B');
+  assert.equal(result.side, 'A');
   assert.equal(result.evidence, 'scene-active-and-state-readback');
   const secondPress = await mock.client.pressFootswitch(7, 'rig-1');
   assert.equal(secondPress.confirmed, true);
-  assert.equal(secondPress.side, 'A');
-  assert.equal(mock.footswitch.SceneState7, 0);
+  assert.equal(secondPress.side, 'B');
+  assert.equal(mock.footswitch.SceneState7, 1);
 });
 
 test('scene assignment writes configure switch 4 and 8 as latching effect controls and add pitch on 7', async () => {
@@ -336,4 +404,50 @@ test('scene assignment writes configure switch 4 and 8 as latching effect contro
   assert.equal(mock.footswitch.UserFootSwitchText7, 'C/C#');
   assert.equal(mock.footswitch.MacroColour7, 1);
   assert.equal(mock.footswitch.State2MacroColour7, 2);
+});
+
+test('scene writer converts a toggle into a scene before creating state B', async () => {
+  const mock = mockPrime();
+  mock.footswitch.ModeNew7 = 0;
+  mock.footswitch.SceneNumberOfStates7 = 1;
+  const snapshot = await mock.client.readScenes();
+  const configuration = { ...snapshot.switches[7], mode: 2, numberOfStates: 2, userLabel: 'C/C#' };
+
+  assert.equal(await mock.client.writeScene(7, configuration), true);
+
+  const modeWrite = mock.calls.findIndex((call) => call.method === 'PUT' && call.body.ModeNew7 === 2 && call.body.SceneNumberOfStates7 === 1);
+  const createState = mock.calls.findIndex((call) => call.endpoint.endsWith('/createNewSceneState'));
+  const countWrite = mock.calls.findIndex((call) => call.method === 'PUT' && call.body.SceneNumberOfStates7 === 2);
+  assert.ok(modeWrite >= 0 && modeWrite < createState && createState < countWrite);
+  assert.equal(mock.footswitch.ModeNew7, 2);
+  assert.equal(mock.footswitch.SceneNumberOfStates7, 2);
+  assert.equal(mock.footswitch.UserFootSwitchText7, 'C/C#');
+});
+
+test('scene writer waits for Prime to report a newly created second state', async () => {
+  const mock = mockPrime({ createStateAfterReads: 2 });
+  mock.footswitch.ModeNew4 = 2;
+  mock.footswitch.SceneNumberOfStates4 = 1;
+  const snapshot = await mock.client.readScenes();
+  const configuration = { ...snapshot.switches[4], mode: 2, numberOfStates: 2, userLabel: 'G#/A' };
+
+  const result = await mock.client.writeScene(4, configuration);
+
+  assert.equal(result, true);
+  assert.equal(mock.footswitch.SceneNumberOfStates4, 2);
+  assert.ok(mock.calls.some((call) => call.method === 'PUT' && call.body.State2MacroColour4 !== undefined));
+});
+
+test('scene writer stops before writing when Prime never reports the new second state', async () => {
+  const mock = mockPrime({ createStateAfterReads: -1 });
+  mock.footswitch.ModeNew4 = 2;
+  mock.footswitch.SceneNumberOfStates4 = 1;
+  const snapshot = await mock.client.readScenes();
+  const configuration = { ...snapshot.switches[4], mode: 2, numberOfStates: 2, userLabel: 'G#/A' };
+
+  await assert.rejects(mock.client.writeScene(4, configuration), /original switch 4 assignment was restored/);
+
+  assert.equal(mock.footswitch.ModeNew4, 2);
+  assert.equal(mock.footswitch.SceneNumberOfStates4, 1);
+  assert.equal(mock.footswitch.UserFootSwitchText4, 'Old 4');
 });

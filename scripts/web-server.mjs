@@ -66,10 +66,40 @@ function expectedAtProgress(operation, progress) {
   return mergedSnapshot(operation.before, switches);
 }
 
+async function readStableSceneSnapshot(client, rigId, expected = null) {
+  let previous = null;
+  let latest = null;
+  let matchingReads = 0;
+  let lastError = null;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (await client.currentRigId() !== rigId) throw new Error('Active rig changed while scene readback was stabilizing');
+    try {
+      latest = await client.readScenes();
+      if (latest?.rigId === rigId) {
+        const matches = expected ? equalSceneSnapshot(latest, expected) : previous && equalSceneSnapshot(latest, previous);
+        matchingReads = matches ? matchingReads + 1 : expected ? 0 : 1;
+        if (matchingReads >= 2) return latest;
+        previous = latest;
+      } else {
+        previous = null;
+        matchingReads = 0;
+      }
+    } catch (error) {
+      latest = null;
+      previous = null;
+      matchingReads = 0;
+      lastError = error;
+    }
+    if (attempt < 11) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (expected && latest) throw new Error(`Scene readback did not stabilize: ${sceneSnapshotMismatch(expected, latest)}`);
+  throw new Error(`Prime scene readback did not stabilize${lastError ? `: ${lastError.message}` : ''}`);
+}
+
 async function prepareOverwrite(body) {
   const client = clientFor(body.host);
   const connection = await client.connect();
-  const [before, effects] = await Promise.all([client.readScenes(), client.readEffects()]);
+  const [before, effects] = await Promise.all([readStableSceneSnapshot(client, connection.rigId), client.readEffects()]);
   if (!before || before.rigId !== connection.rigId || Object.keys(before.switches).length !== 8) {
     throw new Error('A complete, stable eight-switch snapshot could not be read');
   }
@@ -82,7 +112,7 @@ async function prepareOverwrite(body) {
   if (!reopened || stableStringify(reopened.snapshot) !== stableStringify(before)) {
     throw new Error(`Backup ${backup.id} did not reopen exactly; no rig writes were attempted`);
   }
-  if (await client.currentRigId() !== before.rigId || !equalSceneSnapshot(await client.readScenes(), before)) {
+  if (await client.currentRigId() !== before.rigId || !equalSceneSnapshot(await readStableSceneSnapshot(client, before.rigId), before)) {
     throw new Error(`Rig changed while the backup was prepared; backup ${backup.id} was retained`);
   }
   const existingOperation = store.listPendingOperations()
@@ -134,12 +164,16 @@ async function prepareRestore(body) {
   const connection = await client.connect();
   if (connection.rigId !== backup.rigId) throw new Error('Restore is limited to the matching rig');
   if (connection.firmware !== backup.firmware) throw new Error('Firmware differs from the saved backup; refusing restore');
-  const before = await client.readScenes();
+  const before = await readStableSceneSnapshot(client, connection.rigId);
   if (!before || before.rigId !== backup.rigId || Object.keys(before.switches).length !== 8) {
     throw new Error('Restore requires a complete eight-switch snapshot from the matching rig');
   }
   const after = mergedSnapshot(backup.snapshot, {});
-  const operationId = store.createOperation({
+  const existingOperation = store.listPendingOperations()
+    .filter((operation) => operation.kind === 'restore' && operation.status === 'prepared' && operation.backupId === backup.id && operation.rigId === before.rigId)
+    .map((operation) => store.getOperation(operation.id))
+    .find((operation) => operation && equalSceneSnapshot(operation.before, before) && equalSceneSnapshot(operation.after, after));
+  const operationId = existingOperation?.id ?? store.createOperation({
     backupId: backup.id,
     kind: 'restore',
     rigId: before.rigId,
@@ -153,10 +187,11 @@ async function prepareRestore(body) {
     rig: { name: before.rigName, id: before.rigId, firmware: before.firmware },
     changes: changedSceneSwitches(before, after).map((scene) => ({ scene, label: after.switches[scene].userLabel })),
     switchNumbers: changedSceneSwitches(before, after),
+    reusedOperation: Boolean(existingOperation),
     preservedSwitches: changedSceneSwitches(before, after).length
       ? Array.from({ length: 8 }, (_, index) => index + 1).filter((number) => !changedSceneSwitches(before, after).includes(number))
       : Array.from({ length: 8 }, (_, index) => index + 1),
-    message: 'Restore preview is current. Only the assignments that differ from this backup will be written.',
+    message: `Restore preview is current${existingOperation ? ' and reuses the existing matching operation' : ''}. Only the assignments that differ from this backup will be written.`,
   };
 }
 
@@ -175,7 +210,7 @@ async function applyOperation(body) {
   const changed = changedSceneSwitches(operation.before, operation.after);
   let progress = [];
   let verified = [];
-  const actualBeforeResume = await client.readScenes();
+  const actualBeforeResume = await readStableSceneSnapshot(client, operation.rigId);
   for (const scene of changed) {
     const observed = actualBeforeResume?.switches[scene];
     if (equalSceneSwitch(observed, operation.after.switches[scene])) {
@@ -198,7 +233,7 @@ async function applyOperation(body) {
   for (const scene of changed) {
     if (progress.includes(scene)) continue;
     const expected = expectedAtProgress(operation, progress);
-    const actualBeforeWrite = await client.readScenes();
+    const actualBeforeWrite = await readStableSceneSnapshot(client, operation.rigId);
     if (await client.currentRigId() !== operation.rigId || !equalSceneSnapshot(actualBeforeWrite, expected)) {
       const mismatch = sceneSnapshotMismatch(expected, actualBeforeWrite);
       store.updateOperation(operation.id, { status: 'partial', progress, verified, error: `Rig changed at switch ${scene}; ${mismatch}` });
@@ -206,8 +241,8 @@ async function applyOperation(body) {
     }
     try {
       if (!(await client.writeScene(scene, operation.after.switches[scene]))) throw new Error('Prime rejected the scene write');
-      const actual = await client.readScenes();
       const expectedAfter = expectedAtProgress(operation, [...progress, scene]);
+      const actual = await readStableSceneSnapshot(client, operation.rigId, expectedAfter);
       if (!equalSceneSnapshot(actual, expectedAfter)) throw new Error(`Scene readback differed from the reviewed change: ${sceneSnapshotMismatch(expectedAfter, actual)}`);
       progress.push(scene);
       verified.push(scene);
@@ -222,7 +257,7 @@ async function applyOperation(body) {
     store.updateOperation(operation.id, { status: 'partial', progress, verified, error: 'Rig save failed; backup retained' });
     throw new Error(`Rig save failed; backup ${operation.backupId} is retained.`);
   }
-  const readback = await client.readScenes();
+  const readback = await readStableSceneSnapshot(client, operation.rigId, operation.after);
   if (!equalSceneSnapshot(readback, operation.after)) {
     const mismatch = sceneSnapshotMismatch(operation.after, readback);
     store.updateOperation(operation.id, { status: 'partial', progress, verified, error: `Saved readback differed; ${mismatch}` });

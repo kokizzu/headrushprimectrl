@@ -42,6 +42,8 @@ const allowed = [
   'scripts/web-server.mjs',
   'scripts/web-test.mjs',
   'scripts/web-operation.mjs',
+  'scripts/web-verify-dsharp.mjs',
+  'scripts/web-verify-latches.mjs',
   'web/app.css',
   'web/app.js',
   'web/backup-store.mjs',

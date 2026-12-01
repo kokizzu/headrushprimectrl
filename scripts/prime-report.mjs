@@ -1,5 +1,5 @@
 import { lookup } from 'node:dns/promises';
-import { detectEffectSwitchTargets, normalizeHost, PrimeRemoteClient } from '../web/prime-api.mjs';
+import { detectEffectSwitchTargets, normalizeHost, PITCH_SCENE_SWITCHES, PrimeRemoteClient } from '../web/prime-api.mjs';
 
 const rawHost = process.argv[2] || process.env.PRIME_HOST || 'headrushprime.local';
 let host;
@@ -51,10 +51,20 @@ try {
     const footswitch = scenes.switches[number];
     console.log(`Switch ${number}: mode=${footswitch.mode} module=${JSON.stringify(footswitch.module)} operation=${JSON.stringify(footswitch.operation)} states=${footswitch.numberOfStates} selectedState=${footswitch.activeState} A colour=${footswitch.a.macroColour} B colour=${footswitch.b.macroColour} label=${JSON.stringify(footswitch.userLabel)}`);
   }
+  console.log('Pitch preset readback:');
+  for (const number of PITCH_SCENE_SWITCHES) {
+    const footswitch = scenes.switches[number];
+    for (const [side, state] of [['A', footswitch.a], ['B', footswitch.b]]) {
+      const pitchBlocks = state.blocks
+        .filter((block) => /^(?:Drop Tune|Up Tune)$/i.test(block.blockId.replaceAll('_', ' ').trim()))
+        .map((block) => `${block.blockId} slot ${block.slot}: preset=${JSON.stringify(block.presetId)} mode=${block.mode}`);
+      console.log(`Switch ${number}${side}: ${pitchBlocks.join('; ') || 'Drop Tune/Up Tune not found'}`);
+    }
+  }
 
   const raw = await client.properties('/Evil/Engine/FootSwitch');
   const assignmentReadback = Object.fromEntries(Object.entries(raw).filter(([key]) =>
-    /^(SceneActive|SceneState|LastScene|LastSceneState|Module|Operation|ModeNew|SceneNumberOfStates|UserFootSwitchText)(1|4|8)?$/.test(key),
+    /^(?:LastScene|LastSceneState)$|^(?:SceneActive|SceneState|Module|Operation|ModeNew|SceneNumberOfStates|UserFootSwitchText)[1-8]$/.test(key),
   ));
   console.log(`Footswitch activation properties: ${JSON.stringify(assignmentReadback)}`);
   try {

@@ -6,6 +6,7 @@ import dev.kokizzu.headrushprime.domain.SceneSide
 import dev.kokizzu.headrushprime.domain.SlotState
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -121,6 +122,26 @@ class PrimeRemoteClientTest {
     }
 
     @Test
+    fun `scene writer creates a scene before adding the second state to a toggle`() = runTest {
+        val api = FixtureApi(oneStateScene = 7)
+        val path = "/Evil/Engine/FootSwitch"
+        api.data[path] = api.data.getValue(path) + mapOf("ModeNew7" to 0, "SceneNumberOfStates7" to 1, "Module7" to "Chorus", "Operation7" to "On")
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        val original = client.readScenes()!!.switches.getValue(7)
+        val proposed = original.copy(userLabel = "C/C#", mode = 2, numberOfStates = 2)
+
+        assertTrue(client.writeScene(7, proposed))
+
+        val modeWrite = api.events.indexOfFirst { it.startsWith("PUT:") && it.contains("ModeNew7") && it.contains("SceneNumberOfStates7") }
+        val createState = api.events.indexOf("POST:createNewSceneState")
+        val countWrite = api.events.indexOf("PUT:SceneNumberOfStates7")
+        assertTrue(modeWrite >= 0 && modeWrite < createState && createState < countWrite)
+        assertEquals(2, api.data.getValue(path)["ModeNew7"])
+        assertEquals(2, api.data.getValue(path)["SceneNumberOfStates7"])
+        assertEquals("C/C#", api.data.getValue(path)["UserFootSwitchText7"])
+    }
+
+    @Test
     fun `scene writer assigns effect latches on switches four and eight`() = runTest {
         val api = FixtureApi()
         val client = PrimeRemoteClient("headrushprime.local", api)
@@ -134,6 +155,32 @@ class PrimeRemoteClientTest {
         assertEquals("Acoust Sim", written["Module4"])
         assertEquals("On", written["Operation4"])
         assertEquals("Acoust Sim", written["UserFootSwitchText4"])
+    }
+
+    @Test
+    fun `scene writer waits for a newly created second state before writing it`() = runTest {
+        val api = FixtureApi(oneStateScene = 4, createStateAfterReads = 2)
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        val configuration = client.readScenes()!!.switches.getValue(4)
+
+        assertTrue(client.writeScene(4, configuration.copy(numberOfStates = 2)))
+        assertEquals(2, api.data.getValue("/Evil/Engine/FootSwitch")["SceneNumberOfStates4"])
+        assertTrue(api.paths.count { it == "/Evil/Engine/FootSwitch" } >= 4)
+    }
+
+    @Test
+    fun `failed scene state setup restores the original toggle assignment`() = runTest {
+        val api = FixtureApi(oneStateScene = 7, createStateAfterReads = -1)
+        val path = "/Evil/Engine/FootSwitch"
+        api.data[path] = api.data.getValue(path) + mapOf("ModeNew7" to 0, "SceneNumberOfStates7" to 1, "Module7" to "Chorus", "Operation7" to "On")
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        val original = client.readScenes()!!.switches.getValue(7)
+        val proposed = original.copy(userLabel = "C/C#", mode = 2, numberOfStates = 2)
+
+        assertFalse(client.writeScene(7, proposed))
+        assertEquals(0, api.data.getValue(path)["ModeNew7"])
+        assertEquals(1, api.data.getValue(path)["SceneNumberOfStates7"])
+        assertEquals("Original 7", api.data.getValue(path)["UserFootSwitchText7"])
     }
 
     @Test
@@ -153,8 +200,12 @@ class PrimeRemoteClientTest {
     private class FixtureApi(
         deviceName: String = "HeadRush Prime",
         private val oneStateScene: Int? = null,
+        private val createStateAfterReads: Int? = 0,
     ) : PrimeRemoteApi {
         val paths = mutableListOf<String>()
+        val events = mutableListOf<String>()
+        private var pendingStateCreation: Pair<Int, Int>? = null
+        private var pendingStateCountWrite = false
         val data = mutableMapOf<String, Map<String, Any?>>(
             "/Evil/Gui" to mapOf("DeviceName" to deviceName, "AppVersion" to "5.2-test"),
             "/Evil/API/Rigs" to mapOf("loadedID" to "rig-1", "loadedName" to "Test rig"),
@@ -185,16 +236,53 @@ class PrimeRemoteClientTest {
 
         override suspend fun properties(path: String): Map<String, Any?> {
             paths += path
+            if (path == "/Evil/Engine/FootSwitch") {
+                pendingStateCreation?.let { (scene, remaining) ->
+                    if (pendingStateCountWrite && remaining == 0) {
+                        data[path] = data.getValue(path) + mapOf("SceneNumberOfStates$scene" to 2)
+                        pendingStateCreation = null
+                        pendingStateCountWrite = false
+                    } else if (pendingStateCountWrite && remaining > 0) {
+                        pendingStateCreation = scene to (remaining - 1)
+                    }
+                }
+            }
             return data[path] ?: throw PrimeRemoteException("No fixture for $path", 404)
         }
 
         override suspend fun putProperties(path: String, values: Map<String, Any?>): Boolean {
-            data[path] = (data[path] ?: return false) + values
+            val previous = data[path] ?: return false
+            events += "PUT:${values.keys.joinToString(",") }"
+            val stateCount = values.entries.firstOrNull { it.key.startsWith("SceneNumberOfStates") }
+            if (stateCount != null && stateCount.value == 2 && pendingStateCreation?.first == stateCount.key.removePrefix("SceneNumberOfStates").toIntOrNull()) {
+                val (scene, remaining) = pendingStateCreation!!
+                if (remaining > 0 || remaining < 0) {
+                    data[path] = previous + values.filterKeys { it != stateCount.key }
+                    pendingStateCountWrite = true
+                } else {
+                    data[path] = previous + values
+                    pendingStateCreation = null
+                    pendingStateCountWrite = false
+                }
+                return true
+            }
+            if (stateCount != null && stateCount.value == 1) {
+                pendingStateCreation = null
+                pendingStateCountWrite = false
+            }
+            data[path] = previous + values
             return true
         }
 
         override suspend fun callMethod(path: String, method: String, arguments: List<Any?>): Any? {
             methods += path to method
+            events += "POST:$method"
+            if (method == "createNewSceneState" && createStateAfterReads != null) {
+                val scene = ((arguments.firstOrNull() as? Number)?.toInt() ?: return false) + 1
+                if ((data[path]?.get("ModeNew$scene") as? Number)?.toInt() != 2) return false
+                pendingStateCreation = scene to createStateAfterReads
+                pendingStateCountWrite = false
+            }
             return true
         }
 
