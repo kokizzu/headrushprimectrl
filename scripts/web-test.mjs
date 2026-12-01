@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+const root = process.cwd();
+const checkedFiles = [
+  'web/app.js',
+  'web/prime-api.mjs',
+  'web/backup-store.mjs',
+  'web/prime-api.test.mjs',
+  'scripts/web-server.mjs',
+  'scripts/web-open.mjs',
+  'scripts/web-restart.mjs',
+  'scripts/prime-report.mjs',
+];
+
+for (const file of checkedFiles) {
+  const result = spawnSync(process.execPath, ['--check', file], { cwd: root, encoding: 'utf8' });
+  if (result.status !== 0) {
+    process.stderr.write(result.stderr || result.stdout);
+    process.exit(result.status ?? 1);
+  }
+}
+
+const tests = spawnSync(process.execPath, ['--test', 'web/prime-api.test.mjs'], {
+  cwd: root,
+  encoding: 'utf8',
+  stdio: 'inherit',
+});
+if (tests.status !== 0) process.exit(tests.status ?? 1);
+
+const temp = await mkdtemp(path.join(os.tmpdir(), 'prime-web-server-test-'));
+const port = 18000 + Math.floor(Math.random() * 20000);
+const server = spawn(process.execPath, ['scripts/web-server.mjs'], {
+  cwd: root,
+  env: { ...process.env, PRIME_CONTROLLER_PORT: String(port), PRIME_CONTROLLER_DB: path.join(temp, 'state.sqlite') },
+  stdio: 'ignore',
+});
+
+try {
+  let response;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(300) });
+      break;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  assert.ok(response, 'web server should start');
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+  const page = await fetch(`http://127.0.0.1:${port}/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Prime Controller/);
+  const script = await fetch(`http://127.0.0.1:${port}/app.js`);
+  assert.equal(script.status, 200);
+  assert.match(await script.text(), /requestMIDIAccess/);
+  console.log('Browser app and local API bridge start and serve successfully.');
+} finally {
+  server.kill('SIGTERM');
+  await new Promise((resolve) => server.once('exit', resolve));
+  await rm(temp, { recursive: true, force: true });
+}

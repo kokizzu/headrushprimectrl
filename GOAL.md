@@ -1,6 +1,6 @@
 # Goal — Build Prime Controller for Android
 
-Build an installable, offline-first Android tablet controller for the full-size HeadRush Prime in [kokizzu/headrushprimectrl](https://github.com/kokizzu/headrushprimectrl). The tablet is the controller. The Prime processes the guitar audio. Implement the app, produce a debug APK, and document how to run it with a real pedal. Use Kotlin, Jetpack Compose and Android's MIDI API unless the repository already provides a suitable Android stack.
+Build an installable, offline-first Android tablet controller for the full-size HeadRush Prime in [kokizzu/headrushprimectrl](https://github.com/kokizzu/headrushprimectrl), plus a PC browser companion for testing the same setlist, pitch, effect-sync, and scene-backup workflows. The tablet or PC is the controller. The Prime processes the guitar audio. Implement the app, produce a debug APK, and document how to run both clients with a real pedal. Use Kotlin, Jetpack Compose and Android's MIDI API for Android; use a local browser UI and loopback API bridge for PC use.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 
@@ -47,6 +47,7 @@ Make the reset a real rig operation. Verify on the full-size Prime which command
 - Build a debug APK. Test song CRUD and persistence, one/two/three-root songs, repeated roots, all twelve G-reference mappings, and recomputation when the playing root changes (A as reference → D♯ is +6).
 - With a recording MIDI transport, demonstrate D♯ song selection, D from the same scene, G neutral, a later modulation, repeated selection, rapid taps, mid-sequence disconnect and an external footswitch press. Include both a reset-clears-state fixture and a reset-retains-state fixture. No stale or unacknowledged state may be presented as confirmed.
 - Test fourteen-slot sync with empty and unread slots, one toggle per tap, backup failure preventing writes, partial-write recovery and restoration of the original assignments for both sides. Verify switches 7–8 survive overwrite and restore. Confirm the design fits a tablet and remains usable at a smaller landscape size.
+- Start the PC browser companion locally, connect it to a same-Wi-Fi full-size Prime, read all fourteen effect slots and all eight scene switches, and keep scene writes behind the same durable backup, review, and confirmation sequence. Web MIDI availability is browser-dependent and must be stated in the UI.
 - Deliver source, reproducible build instructions, APK location, connection setup and a short verification matrix distinguishing simulator results from tests actually performed on a full-size Prime. Make demo mode explicit when no device is attached.
 
 ## References

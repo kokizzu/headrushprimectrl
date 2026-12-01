@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111820">
+    <title>HeadRush Prime Controller</title>
+    <link rel="stylesheet" href="/app.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand-mark" aria-hidden="true">HR</div>
+      <div class="brand-copy">
+        <h1>Prime Controller</h1>
+        <p>Setlists · pitch recall · effects</p>
+      </div>
+      <div class="top-status">
+        <span id="mode-badge" class="badge demo">DEMO</span>
+        <span id="device-badge" class="badge muted">PRIME OFFLINE</span>
+        <button id="mode-toggle" class="quiet-button">Leave demo</button>
+      </div>
+    </header>
+
+    <div class="shell">
+      <aside class="sidebar panel">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">PERFORMANCE</p>
+            <h2>Setlist</h2>
+          </div>
+          <button class="icon-button" id="new-setlist" title="Create setlist" aria-label="Create setlist">＋</button>
+        </div>
+        <select id="setlist-select" aria-label="Active setlist"></select>
+        <div class="row-actions">
+          <button class="quiet-button" id="edit-setlist">Edit details</button>
+          <button class="quiet-button danger-text" id="delete-setlist">Delete</button>
+        </div>
+        <div class="list-heading">
+          <h3>Songs</h3>
+          <button class="small-button" id="new-song">＋ Add</button>
+        </div>
+        <div id="song-list" class="song-list"></div>
+        <p class="sidebar-note">Setlists and songs stay in this browser on this PC.</p>
+      </aside>
+
+      <main class="main-column">
+        <section class="device-panel panel">
+          <div class="device-title">
+            <div>
+              <p class="eyebrow">DEVICE LINK</p>
+              <h2 id="device-title">Connect to your Prime</h2>
+              <p id="device-detail" class="muted-copy">The Prime and this PC must be on the same Wi-Fi.</p>
+            </div>
+            <div class="device-actions">
+              <button class="secondary-button" id="open-editor">Open official editor ↗</button>
+              <button class="primary-button" id="connect-prime">Connect Prime</button>
+            </div>
+          </div>
+          <div class="connection-controls">
+            <label class="field host-field">
+              <span>Prime host or private IP</span>
+              <input id="prime-host" value="headrushprime.local" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="field midi-field">
+              <span>MIDI output</span>
+              <select id="midi-output"><option value="">Not connected</option></select>
+            </label>
+            <label class="field channel-field">
+              <span>Channel</span>
+              <select id="midi-channel"></select>
+            </label>
+            <button class="secondary-button" id="connect-midi">Connect MIDI</button>
+            <button class="secondary-button" id="sync-effects">Sync effects</button>
+          </div>
+          <div id="notice" class="notice" role="status" aria-live="polite">Demo mode is active. No pedal commands will be sent.</div>
+        </section>
+
+        <section class="performance-grid">
+          <article class="panel pitch-panel">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">PITCH RECALL</p>
+                <h2>Choose a target key</h2>
+              </div>
+              <label class="field root-field">
+                <span>Playing root</span>
+                <select id="playing-root"></select>
+              </label>
+            </div>
+            <div id="selected-song-roots" class="selected-roots"></div>
+            <div id="pitch-pads" class="pitch-pads"></div>
+            <p class="hint">Offsets use the nearest shift from −5 to +6. Live recall needs Prime scene feedback and a MIDI output.</p>
+          </article>
+
+          <article class="panel effects-panel">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">ACTIVE RIG</p>
+                <h2>Effect slots <span class="subtle">1–14</span></h2>
+              </div>
+              <span id="effects-rig" class="rig-chip">Not synced</span>
+            </div>
+            <div id="effect-slots" class="effect-slots"></div>
+            <p class="hint">Only confirmed populated slots can send a toggle. Sync again after a toggle to read the new state.</p>
+          </article>
+        </section>
+
+        <details class="panel maintenance-panel">
+          <summary>
+            <span><span class="eyebrow">BACKUP AND RESTORE</span><strong>Scene maintenance</strong></span>
+            <span class="summary-note">Requires a live Prime API connection</span>
+          </summary>
+          <div class="maintenance-content">
+            <div class="maintenance-block">
+              <h3>Prepare pitch scenes</h3>
+              <p>Drop Tune and Up Tune are detected from the active rig. Scene names and presets are generated automatically from the playing root (for G: D/D#, E/F, F#/G, G#/A, A#/B, C/C#). The preview backs up the original rig first; no changes happen until you confirm Apply.</p>
+              <p>Negative shifts use <code>+ Down N</code>, positive shifts use <code>+ Up N</code>, and neutral turns both tuners off. Other slots remain No Change.</p>
+              <button class="secondary-button" id="prepare-overwrite">Prepare preview and backup</button>
+              <div id="overwrite-preview" class="preview-box" hidden></div>
+            </div>
+            <div class="maintenance-block restore-block">
+              <h3>Restore a saved backup</h3>
+              <p>Restore checks rig and firmware, previews the change, and preserves the current assignments on switches 7 and 8.</p>
+              <div class="restore-controls">
+                <label class="field restore-select"><span>Saved backup</span><select id="backup-select"><option value="">No backups yet</option></select></label>
+                <button class="secondary-button" id="prepare-restore">Prepare restore</button>
+              </div>
+              <div id="restore-preview" class="preview-box" hidden></div>
+            </div>
+            <div id="pending-operations" class="pending-box" hidden></div>
+          </div>
+        </details>
+      </main>
+    </div>
+
+    <dialog id="setlist-dialog" class="edit-dialog">
+      <form method="dialog" id="setlist-form">
+        <h2 id="setlist-dialog-title">New setlist</h2>
+        <label class="field"><span>Date</span><input id="setlist-date" type="date" required></label>
+        <label class="field"><span>Title</span><input id="setlist-title" maxlength="100" required></label>
+        <div class="dialog-actions"><button class="quiet-button" value="cancel">Cancel</button><button class="primary-button" id="save-setlist" value="save">Save</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="song-dialog" class="edit-dialog">
+      <form method="dialog" id="song-form">
+        <h2 id="song-dialog-title">Add song</h2>
+        <label class="field"><span>Song name</span><input id="song-name" maxlength="100" required></label>
+        <label class="field"><span>Ordered roots · comma separated</span><input id="song-roots" placeholder="D#, E, F#" required></label>
+        <p class="hint">Enter one to three roots. Example: G, A, G.</p>
+        <div class="dialog-actions"><button class="quiet-button" value="cancel">Cancel</button><button class="primary-button" id="save-song" value="save">Save</button></div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

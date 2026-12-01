@@ -63,7 +63,6 @@ import dev.kokizzu.headrushprime.domain.EffectsSnapshot
 import dev.kokizzu.headrushprime.domain.Note
 import dev.kokizzu.headrushprime.domain.PerformanceActions
 import dev.kokizzu.headrushprime.domain.PerformanceState
-import dev.kokizzu.headrushprime.domain.PitchPresetMap
 import dev.kokizzu.headrushprime.domain.PitchScenePlanBuilder
 import dev.kokizzu.headrushprime.domain.PitchRecallCoordinator
 import dev.kokizzu.headrushprime.domain.ScenePosition
@@ -464,7 +463,7 @@ private fun PrimeControllerApp(context: Context) {
                 plan = overwritePlan,
                 status = maintenanceStatus,
                 busy = maintenanceBusy,
-                onPreview = { slot, presets ->
+                onPreview = {
                     val client = remoteClient
                     if (client == null || demoMode) {
                         maintenanceStatus = "Connect a verified full-size Prime API before creating a backup"
@@ -473,7 +472,7 @@ private fun PrimeControllerApp(context: Context) {
                         maintenanceStatus = "Reading both scene states and verifying the active rig…"
                         try {
                             val snapshot = client.readScenes() ?: error("Prime scene assignments could not be read completely")
-                            val proposed = PitchScenePlanBuilder.build(snapshot, PitchPresetMap(slot, presets))
+                            val proposed = PitchScenePlanBuilder.build(snapshot, state.preferences.playingRoot)
                             val service = SceneOverwriteService(client, sceneBackups)
                             val (result, plan) = service.prepare(proposed)
                             overwritePlan = plan
@@ -658,19 +657,12 @@ private fun PitchOverwriteDialog(
     plan: SceneOverwritePlan?,
     status: String,
     busy: Boolean,
-    onPreview: (Int, Map<Int, String>) -> Unit,
+    onPreview: () -> Unit,
     onApply: () -> Unit,
     onOpenEditor: () -> Unit,
     onEditMapping: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val offsets = remember { (-5..6).toList() }
-    val presetNames = remember { mutableStateListOf<String>().apply { repeat(offsets.size) { add("") } } }
-    var pitchSlot by remember { mutableStateOf(1) }
-    var slotMenuOpen by remember { mutableStateOf(false) }
-    val enteredPresets = offsets.mapIndexed { index, offset -> offset to presetNames[index].trim() }.toMap()
-    val mappingReady = enteredPresets.values.all(String::isNotBlank)
-
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (plan == null) "Overwrite scene assignments" else "Review scene overwrite") },
@@ -680,38 +672,17 @@ private fun PitchOverwriteDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(rigName?.let { "Connected · $it" } ?: "No Prime Remote connection", color = if (connected) Accent else SoftText)
-                Text("This uses the Prime's undocumented local editor API. Full-size Prime write behavior has not been verified yet. The app saves and reopens a tablet backup before writes. Prime's Save Rig commits the whole rig, so save or discard any other pending editor changes first; this backup covers scene assignments only.", color = SoftText, fontSize = 12.sp)
-                Text("Manual setup · playing root ${playingRoot.label}", fontWeight = FontWeight.SemiBold)
+                Text("This uses the Prime's undocumented local editor API. Scene writes on this full-size Prime are not yet verified. The app saves and reopens a tablet backup before writes. Prime's Save Rig commits the whole rig, so save or discard any other pending editor changes first; this backup covers scene assignments only.", color = SoftText, fontSize = 12.sp)
+                Text("Automatic mapping · playing root ${playingRoot.label}", fontWeight = FontWeight.SemiBold)
                 (1..6).forEach { scene ->
                     val aOffset = -5 + (scene - 1) * 2
                     val bOffset = aOffset + 1
-                    val aNote = Note.chromatic[Math.floorMod(playingRoot.midiSemitone + aOffset, 12)]
-                    val bNote = Note.chromatic[Math.floorMod(playingRoot.midiSemitone + bOffset, 12)]
-                    Text("Switch $scene · A ${aNote.label} (${if (aOffset > 0) "+" else ""}$aOffset) · B ${bNote.label} (${if (bOffset > 0) "+" else ""}$bOffset)", fontSize = 12.sp)
+                    val aNote = Note.chromatic[Math.floorMod(playingRoot.midiSemitone + aOffset, 12)].label.replace('♯', '#')
+                    val bNote = Note.chromatic[Math.floorMod(playingRoot.midiSemitone + bOffset, 12)].label.replace('♯', '#')
+                    Text("Switch $scene · $aNote/$bNote", fontSize = 12.sp)
                 }
                 if (plan == null) {
-                    Text("Choose the pitch block slot, then enter its existing preset name for each semitone offset from the playing root.", fontWeight = FontWeight.SemiBold)
-                    Box {
-                        Button(onClick = { slotMenuOpen = true }, modifier = Modifier.height(48.dp)) { Text("Pitch block · slot $pitchSlot") }
-                        DropdownMenu(expanded = slotMenuOpen, onDismissRequest = { slotMenuOpen = false }) {
-                            (1..14).forEach { slot -> DropdownMenuItem(text = { Text("Effect slot $slot") }, onClick = { pitchSlot = slot; slotMenuOpen = false }) }
-                        }
-                    }
-                    offsets.chunked(2).forEachIndexed { row, pair ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            pair.forEachIndexed { column, offset ->
-                                val index = row * 2 + column
-                                OutlinedTextField(
-                                    value = presetNames[index],
-                                    onValueChange = { presetNames[index] = it },
-                                    label = { Text("${if (offset > 0) "+" else ""}$offset semitones") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                    Text("Only switches 1–6 and the selected pitch slot are configured. Other slots are set to No Change; switches 7–8 are left alone. MIDI-Out preset links stay as they are.", color = SoftText, fontSize = 12.sp)
+                    Text("Drop Tune and Up Tune are detected from the rig. Their preset names are generated from each offset (+ Down N / + Up N); neutral offset turns both tuners off. Other slots are set to No Change. Switches 7–8 and MIDI-Out preset links stay as they are.", color = SoftText, fontSize = 12.sp)
                 } else {
                     Text("Rig · ${plan.before.rigName} · firmware ${plan.before.firmware}", fontWeight = FontWeight.SemiBold)
                     Text("Backup · ${plan.backup.id} · ${plan.backup.createdAt}", fontSize = 11.sp, color = SoftText)
@@ -736,10 +707,10 @@ private fun PitchOverwriteDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (plan == null) onPreview(pitchSlot, enteredPresets)
+                    if (plan == null) onPreview()
                     else onApply()
                 },
-                enabled = !busy && if (plan == null) connected && mappingReady else connected,
+                enabled = !busy && connected,
             ) { Text(if (plan == null) "Back up & preview" else "Apply and save") }
         },
         dismissButton = {

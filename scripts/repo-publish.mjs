@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 const remoteUrl = 'ssh://git@github.com/kokizzu/headrushprimectrl';
 const allowed = [
   '.gitignore',
+  'GOAL.md',
   'Makefile',
   'README.md',
   'android/build.gradle',
@@ -28,10 +29,23 @@ const allowed = [
   'android/app/src/test/java/dev/kokizzu/headrushprime/remote/PrimeWebRemoteTest.kt',
   'make/android.mk',
   'make/repo.mk',
+  'make/web.mk',
+  'scripts/android-install.mjs',
   'scripts/android-gradle.mjs',
+  'scripts/prime-report.mjs',
   'scripts/repo-state.mjs',
   'scripts/repo-publish.mjs',
   'scripts/toolchain-report.mjs',
+  'scripts/web-open.mjs',
+  'scripts/web-restart.mjs',
+  'scripts/web-server.mjs',
+  'scripts/web-test.mjs',
+  'web/app.css',
+  'web/app.js',
+  'web/backup-store.mjs',
+  'web/index.html',
+  'web/prime-api.mjs',
+  'web/prime-api.test.mjs',
 ];
 
 function git(args, { allowFailure = false } = {}) {
@@ -105,7 +119,7 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Build Android HeadRush Prime controller']);
+  git(['commit', '-m', 'Add Prime browser companion and tuner scenes']);
   console.log('Committed validated controller source.');
 } else if (operation === 'push') {
   cleanCheck();

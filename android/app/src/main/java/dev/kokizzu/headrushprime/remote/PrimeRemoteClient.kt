@@ -50,7 +50,7 @@ class PrimeRemoteClient(
         val gui = api.properties("/Evil/Gui")
         val name = gui.stringValue("DeviceName").trim()
         val firmware = gui.stringValue("AppVersion").trim()
-        if (!name.equals("HeadRush Prime", ignoreCase = true)) {
+        if (!name.matches(Regex("(?i)^HeadRush Prime(?:_\\d+)?$"))) {
             throw PrimeRemoteException("Expected the full-size HeadRush Prime; the editor reported '${name.ifBlank { "unknown device" }}'")
         }
         val rigs = api.properties("/Evil/API/Rigs")

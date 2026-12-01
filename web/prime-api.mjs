@@ -1,0 +1,353 @@
+export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+export const PITCH_PAD_NOTES = ['D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 'C', 'C#'];
+
+export function isFullSizePrimeName(value) {
+  return /^HeadRush Prime(?:_\d+)?$/i.test(String(value ?? '').trim());
+}
+
+const NOTE_VALUES = new Map(NOTE_NAMES.map((note, index) => [note, index]));
+
+export function normalizeHost(value) {
+  const host = String(value ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  if (!host || /[/:?#\s]/.test(host)) throw new Error('Enter a host name or private IP');
+  if (/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.local$/i.test(host)) return host;
+  const octets = host.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : NaN));
+  const privateAddress = octets.length === 4 && octets.every((part) => part >= 0 && part <= 255) && (
+    octets[0] === 10 ||
+    (octets[0] === 192 && octets[1] === 168) ||
+    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+    (octets[0] === 169 && octets[1] === 254)
+  );
+  if (!privateAddress) throw new Error('For safety, use headrushprime.local or the Prime private Wi-Fi address');
+  return host;
+}
+
+export function semitoneOffset(target, playingRoot) {
+  const targetValue = typeof target === 'number' ? target : NOTE_VALUES.get(String(target).replace('♯', '#'));
+  const rootValue = typeof playingRoot === 'number' ? playingRoot : NOTE_VALUES.get(String(playingRoot).replace('♯', '#'));
+  if (targetValue === undefined || rootValue === undefined) throw new Error('Unknown musical note');
+  return ((targetValue - rootValue + 5 + 120) % 12) - 5;
+}
+
+export function recallTarget(target, playingRoot) {
+  const offset = semitoneOffset(target, playingRoot);
+  const zeroBased = offset + 5;
+  return {
+    note: typeof target === 'number' ? NOTE_NAMES[target] : String(target).replace('♯', '#'),
+    offset,
+    scene: Math.floor(zeroBased / 2) + 1,
+    side: zeroBased % 2 === 0 ? 'A' : 'B',
+  };
+}
+
+export function stableStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const numberValue = (value, fallback = null) => {
+  const parsed = typeof value === 'number' ? value : Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+const stringValue = (value) => value == null ? '' : String(value);
+const cleanOptional = (value) => {
+  const text = stringValue(value).trim();
+  return !text || text === '--' || /^no preset$/i.test(text) ? null : text;
+};
+
+export class PrimeRemoteError extends Error {
+  constructor(message, status = null) {
+    super(message);
+    this.name = 'PrimeRemoteError';
+    this.status = status;
+  }
+}
+
+export class PrimeRemoteClient {
+  constructor(host, fetchImpl = globalThis.fetch) {
+    this.host = normalizeHost(host);
+    this.fetchImpl = fetchImpl;
+    this.connectedRigId = null;
+  }
+
+  async request(endpoint, { method = 'GET', body } = {}) {
+    let response;
+    try {
+      response = await this.fetchImpl(`http://${this.host}/api/v1${endpoint}`, {
+        method,
+        headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(2200),
+        redirect: 'manual',
+      });
+    } catch (error) {
+      throw new PrimeRemoteError(`Could not reach ${this.host}: ${error.message}`);
+    }
+    if (response.status === 401) throw new PrimeRemoteError('Prime requires on-pedal approval. Approve the local connection on its screen, then retry.', 401);
+    if (response.status === 403) throw new PrimeRemoteError('HeadRush Remote is off or access is denied. Enable Remote in Prime Wi-Fi settings.', 403);
+    if (!response.ok) throw new PrimeRemoteError(`Prime Remote returned HTTP ${response.status} for ${endpoint}`, response.status);
+    const text = await response.text();
+    if (!text.trim()) return {};
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      throw new PrimeRemoteError(`Prime Remote returned invalid JSON for ${endpoint}: ${error.message}`, response.status);
+    }
+  }
+
+  properties(path) {
+    return this.request(`/object-properties${path}`);
+  }
+
+  async putProperties(path, values) {
+    await this.request(`/object-properties${path}`, { method: 'PUT', body: values });
+    return true;
+  }
+
+  async callMethod(path, method, args = []) {
+    const result = await this.request(`/object-method${path}/${method}`, {
+      method: 'POST',
+      body: { arguments: args },
+    });
+    return result.methodReturnValue;
+  }
+
+  async connect() {
+    const gui = await this.properties('/Evil/Gui');
+    const deviceName = stringValue(gui.DeviceName).trim();
+    const firmware = stringValue(gui.AppVersion).trim();
+    if (!isFullSizePrimeName(deviceName)) {
+      throw new PrimeRemoteError(`Expected the full-size HeadRush Prime; the editor reported '${deviceName || 'unknown device'}'`);
+    }
+    const rigs = await this.properties('/Evil/API/Rigs');
+    const rigId = stringValue(rigs.loadedID).trim();
+    if (!rigId || rigId === 'null') throw new PrimeRemoteError('Prime did not report a stable active rig ID');
+    this.connectedRigId = rigId;
+    return { deviceName, firmware, rigId, rigName: stringValue(rigs.loadedName).trim() || 'Unnamed rig' };
+  }
+
+  async currentRigId() {
+    if (!this.connectedRigId) return null;
+    try {
+      const current = stringValue((await this.properties('/Evil/API/Rigs')).loadedID).trim();
+      return current && current === this.connectedRigId ? current : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async lastScenePosition() {
+    const rigId = await this.currentRigId();
+    if (!rigId) return null;
+    const footswitch = await this.properties('/Evil/Engine/FootSwitch');
+    const scene = numberValue(footswitch.LastScene);
+    const state = numberValue(footswitch.LastSceneState);
+    if (scene === null || scene < 0 || scene > 5 || (state !== 0 && state !== 1)) return null;
+    if (await this.currentRigId() !== rigId) return null;
+    return { scene: scene + 1, side: state === 0 ? 'A' : 'B', rigId };
+  }
+
+  async readEffects() {
+    const connection = await this.connect();
+    const [chain, blockTypes] = await Promise.all([
+      this.properties('/Evil/Engine/Patch/Chain'),
+      this.properties('/Evil/API/Blocks'),
+    ]);
+    const modules = Array.isArray(blockTypes.ModuleTypes) ? blockTypes.ModuleTypes : [];
+    const slots = await Promise.all(Array.from({ length: 14 }, async (_, index) => {
+      const number = index + 1;
+      const rawType = chain[`ModuleType${number}`];
+      const name = typeof rawType === 'number' ? modules[rawType] : stringValue(rawType);
+      if (/^empty(?: slot)?$/i.test(name)) return { number, name: 'Empty', state: 'EMPTY', evidence: 'CONFIRMED' };
+      if (!name || name === 'null') return { number, name: null, state: 'UNKNOWN', evidence: 'UNKNOWN' };
+      const path = encodeURIComponent(name.replaceAll(' ', '_')).replaceAll('%2F', '/');
+      let properties;
+      try {
+        properties = await this.properties(`/Evil/Engine/Patch/${path}`);
+      } catch {
+        return { number, name, state: 'UNKNOWN', evidence: 'UNKNOWN' };
+      }
+      for (const key of ['Bypass', 'Bypassed', 'IsBypassed']) {
+        if (typeof properties[key] === 'boolean') return { number, name, state: properties[key] ? 'OFF' : 'ON', evidence: 'CONFIRMED' };
+      }
+      const enabled = ['Enabled', 'Enable', 'On', 'Active'].filter((key) => typeof properties[key] === 'boolean');
+      if (enabled.length === 1) return { number, name, state: properties[enabled[0]] ? 'ON' : 'OFF', evidence: 'CONFIRMED' };
+      return { number, name, state: 'UNKNOWN', evidence: 'UNKNOWN' };
+    }));
+    if (await this.currentRigId() !== connection.rigId) throw new PrimeRemoteError('Rig changed while effect sync was reading it; retry sync');
+    return { ...connection, slots };
+  }
+
+  async readScenes() {
+    const connection = await this.connect();
+    const properties = await this.properties('/Evil/Engine/FootSwitch');
+    const switches = {};
+    for (let number = 1; number <= 8; number++) {
+      const required = number <= 6;
+      const mode = numberValue(properties[`ModeNew${number}`], 0);
+      const numberOfStates = numberValue(properties[`SceneNumberOfStates${number}`], 1);
+      const activeState = numberValue(properties[`SceneState${number}`], 0);
+      if (![1, 2].includes(numberOfStates)) throw new PrimeRemoteError(`Switch ${number} reported unsupported scene state count ${numberOfStates}`);
+      if (![0, 1].includes(activeState)) throw new PrimeRemoteError(`Switch ${number} reported unsupported active state ${activeState}`);
+      switches[number] = {
+        userLabel: stringValue(properties[`UserFootSwitchText${number}`]),
+        mode,
+        module: stringValue(properties[`Module${number}`]),
+        operation: stringValue(properties[`Operation${number}`]),
+        numberOfStates,
+        activeState,
+        a: readSceneState(properties, number, false, required),
+        b: readSceneState(properties, number, true, required && numberOfStates === 2),
+      };
+    }
+    if (await this.currentRigId() !== connection.rigId) throw new PrimeRemoteError('Rig changed while scene assignments were being read');
+    return { ...connection, switches };
+  }
+
+  async writeScene(scene, configuration) {
+    if (!Number.isInteger(scene) || scene < 1 || scene > 6) return false;
+    const rigId = await this.currentRigId();
+    if (!rigId) return false;
+    const path = '/Evil/Engine/FootSwitch';
+    const before = await this.properties(path);
+    const states = numberValue(before[`SceneNumberOfStates${scene}`], 1);
+    if (configuration.numberOfStates === 2 && states < 2) {
+      const created = await this.callMethod(path, 'createNewSceneState', [scene - 1, 0]);
+      if (created === false) return false;
+    }
+    const values = {
+      [`ModeNew${scene}`]: configuration.mode,
+      [`UserFootSwitchText${scene}`]: configuration.userLabel,
+      [`SceneNumberOfStates${scene}`]: configuration.numberOfStates,
+    };
+    writeSceneState(values, scene, '', configuration.a);
+    writeSceneState(values, scene, 'State2', configuration.b);
+    if (await this.currentRigId() !== rigId || !(await this.putProperties(path, values))) return false;
+    return (await this.currentRigId()) === rigId;
+  }
+
+  async saveRig() {
+    const rigId = await this.currentRigId();
+    if (!rigId) return false;
+    const result = await this.callMethod('/Evil/API/Rigs', 'saveRig', []);
+    return result !== false && (await this.currentRigId()) === rigId;
+  }
+}
+
+function readSceneState(properties, scene, second, required) {
+  const blocks = Array.from({ length: 14 }, (_, index) => {
+    const slot = index + 1;
+    const modeKey = second ? `State2Scene${scene}_${slot}_Mode` : `Scene${scene}_${slot}_Mode`;
+    const effectKey = second ? `State2Scene${scene}_${slot}_Effect` : `Scene${scene}_${slot}_Effect`;
+    const presetKey = second ? `State2Scene${scene}Slot${slot}Preset` : `Scene${scene}Slot${slot}Preset`;
+    const mode = numberValue(properties[modeKey], 0);
+    if (![0, 1, 2].includes(mode)) throw new PrimeRemoteError(`Prime reported unsupported mode ${modeKey}=${mode}`);
+    if (required && !(effectKey in properties)) throw new PrimeRemoteError(`Prime scene read is missing ${effectKey}`);
+    if (required && !(modeKey in properties)) throw new PrimeRemoteError(`Prime scene read is missing ${modeKey}`);
+    return {
+      slot,
+      blockId: stringValue(properties[effectKey]) || 'Empty Slot',
+      presetId: cleanOptional(properties[presetKey]),
+      mode,
+    };
+  });
+  const requiredInt = (key) => {
+    if (required && !(key in properties)) throw new PrimeRemoteError(`Prime scene read is missing ${key}`);
+    return numberValue(properties[key], 0);
+  };
+  const requiredString = (key) => {
+    if (required && !(key in properties)) throw new PrimeRemoteError(`Prime scene read is missing ${key}`);
+    return cleanOptional(properties[key]);
+  };
+  return {
+    label: stringValue(properties[`UserFootSwitchText${scene}`]),
+    blocks,
+    midiActions: [],
+    midiOutPresetName: requiredString(second ? `State2SceneMIDIOut${scene}` : `SceneMIDIOut${scene}`),
+    macroColour: requiredInt(second ? `State2MacroColour${scene}` : `MacroColour${scene}`),
+    doubleSwitch: requiredInt(second ? `State2SceneDoubleSwitch${scene}` : `SceneDoubleSwitch${scene}`),
+    pathSwitch: requiredInt(second ? `State2ScenePathSwitch${scene}` : `ScenePathSwitch${scene}`),
+  };
+}
+
+function writeSceneState(values, scene, prefix, state) {
+  const key = (suffix) => `${prefix}${suffix}${scene}`;
+  values[key('SceneMIDIOut')] = state.midiOutPresetName ?? '--';
+  values[key('MacroColour')] = state.macroColour;
+  values[key('SceneDoubleSwitch')] = state.doubleSwitch;
+  values[key('ScenePathSwitch')] = state.pathSwitch;
+  for (const block of state.blocks) {
+    const base = prefix ? `State2Scene${scene}_${block.slot}` : `Scene${scene}_${block.slot}`;
+    values[`${base}_Mode`] = block.mode;
+    const preset = prefix ? `State2Scene${scene}Slot${block.slot}Preset` : `Scene${scene}Slot${block.slot}Preset`;
+    values[preset] = block.presetId ?? 'No Preset';
+  }
+}
+
+function normalizeBlockName(value) {
+  return String(value ?? '').replaceAll('_', ' ').trim().replace(/\s+/g, ' ');
+}
+
+export function detectPitchSlots(snapshot) {
+  if (!snapshot || Object.keys(snapshot.switches ?? {}).length !== 8) throw new Error('A complete eight-switch snapshot is required');
+  const findSlot = (expectedName) => {
+    const slots = [];
+    for (let scene = 1; scene <= 6; scene++) {
+      const configuration = snapshot.switches[scene];
+      for (const state of [configuration.a, configuration.b]) {
+        const matches = state.blocks.filter((block) => normalizeBlockName(block.blockId).toLowerCase() === expectedName.toLowerCase());
+        if (matches.length !== 1) throw new Error(`${expectedName} must appear exactly once in both states of switch ${scene}`);
+        slots.push(matches[0].slot);
+      }
+    }
+    if (new Set(slots).size !== 1) throw new Error(`${expectedName} moves between effect slots across scenes`);
+    return slots[0];
+  };
+  const dropTuneSlot = findSlot('Drop Tune');
+  const upTuneSlot = findSlot('Up Tune');
+  if (dropTuneSlot === upTuneSlot) throw new Error('Drop Tune and Up Tune must occupy separate effect slots');
+  return { dropTuneSlot, upTuneSlot };
+}
+
+export function buildOverwrite(snapshot, playingRoot) {
+  const { dropTuneSlot, upTuneSlot } = detectPitchSlots(snapshot);
+  const root = NOTE_VALUES.get(String(playingRoot ?? '').replace('♯', '#'));
+  if (root === undefined) throw new Error('Choose a valid playing root');
+  const noteName = (offset) => NOTE_NAMES[((root + offset) % 12 + 12) % 12];
+  const switches = { ...snapshot.switches };
+  for (let scene = 1; scene <= 6; scene++) {
+    const current = snapshot.switches[scene];
+    const firstOffset = -5 + (scene - 1) * 2;
+    const label = `${noteName(firstOffset)}/${noteName(firstOffset + 1)}`;
+    const configure = (state, offset) => {
+      return {
+        ...state,
+        blocks: state.blocks.map((block) => {
+          if (block.slot === dropTuneSlot) return {
+            ...block,
+            presetId: offset < 0 ? `+ Down ${-offset}` : block.presetId,
+            mode: offset < 0 ? 1 : 2,
+          };
+          if (block.slot === upTuneSlot) return {
+            ...block,
+            presetId: offset > 0 ? `+ Up ${offset}` : block.presetId,
+            mode: offset > 0 ? 1 : 2,
+          };
+          return { ...block, mode: 0 };
+        }),
+      };
+    };
+    switches[scene] = {
+      ...current,
+      userLabel: label,
+      mode: 2,
+      numberOfStates: 2,
+      a: { ...configure(current.a, firstOffset), label },
+      b: { ...configure(current.b, firstOffset + 1), label },
+    };
+  }
+  return { ...snapshot, switches };
+}

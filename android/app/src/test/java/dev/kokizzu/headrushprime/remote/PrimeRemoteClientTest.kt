@@ -50,6 +50,17 @@ class PrimeRemoteClientTest {
     }
 
     @Test
+    fun `connect accepts the full-size Prime identifier with its numeric suffix`() = runTest {
+        val api = FixtureApi(deviceName = "HeadRush Prime_5520")
+        val client = PrimeRemoteClient("headrushprime.local", api)
+
+        val connection = client.connect()
+
+        assertEquals("HeadRush Prime_5520", connection.deviceName)
+        assertEquals("rig-1", connection.rigId)
+    }
+
+    @Test
     fun `scene reader captures both states and eight switch assignments`() = runTest {
         val api = FixtureApi()
         val client = PrimeRemoteClient("headrushprime.local", api)
