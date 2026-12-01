@@ -76,7 +76,18 @@ try {
   assert.match(html, /id="footswitch-grid"/);
   assert.match(html, /id="delete-backup"/);
   assert.match(html, /id="delete-backup-note"/);
+  assert.match(html, /Ordered roots · space separated/);
+  assert.match(html, /placeholder="D# E F#"/);
+  assert.match(html, /separated by spaces\. Example: G A G\./);
   assert.doesNotMatch(html, /id="prepare-restore"|id="midi-output"|Connect MIDI/);
+  assert.match(app, /song\?\.roots\.join\(' '\)/);
+  assert.match(app, /function normalizeRootEntry\(value\)/);
+  assert.match(app, /el\('song-roots'\)\.addEventListener\('input'/);
+  const rootNormalizerBody = app.match(/function normalizeRootEntry\(value\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(rootNormalizerBody, 'root entry normalizer should be available');
+  const normalizeRootEntry = new Function('value', rootNormalizerBody);
+  assert.equal(normalizeRootEntry('D#, E, F#'), 'D# E F#');
+  assert.equal(normalizeRootEntry('D#,,  E F#'), 'D# E F#');
   const stylesheet = await fetch(`http://127.0.0.1:${port}/app.css`);
   assert.equal(stylesheet.status, 200);
   const css = await stylesheet.text();

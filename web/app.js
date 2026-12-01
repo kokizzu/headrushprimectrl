@@ -304,8 +304,12 @@ function openSongDialog(song = null) {
   songEditId = song?.id ?? null;
   el('song-dialog-title').textContent = song ? 'Edit song' : 'Add song';
   el('song-name').value = song?.name ?? '';
-  el('song-roots').value = song?.roots.join(', ') ?? '';
+  el('song-roots').value = song?.roots.join(' ') ?? '';
   el('song-dialog').showModal();
+}
+
+function normalizeRootEntry(value) {
+  return value.replace(/\s*,\s*/g, ' ').replace(/\s+/g, ' ').replace(/^\s+/, '');
 }
 
 function parseRoots(value) {
@@ -591,6 +595,16 @@ el('setlist-form').addEventListener('submit', (event) => {
   render();
 });
 el('new-song').addEventListener('click', () => openSongDialog());
+el('song-roots').addEventListener('input', (event) => {
+  const input = event.currentTarget;
+  const original = input.value;
+  const cursor = input.selectionStart ?? original.length;
+  const normalized = normalizeRootEntry(original);
+  if (normalized === original) return;
+  const nextCursor = normalizeRootEntry(original.slice(0, cursor)).length;
+  input.value = normalized;
+  input.setSelectionRange(nextCursor, nextCursor);
+});
 el('song-form').addEventListener('submit', (event) => {
   event.preventDefault();
   try {

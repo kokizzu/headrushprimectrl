@@ -22,7 +22,7 @@ The debug APK is copied to `artifacts/headrush-prime-controller-debug.apk` (igno
 
 If Firefox is still talking to an older local bridge, run `make web-restart-plan`, review the reported listener, then run `make web-restart` to restart this repository's verified bridge and reopen the browser page.
 
-The browser keeps setlists and songs in that browser's local storage. Scene backups and reviewed operation progress are stored in `~/.local/share/headrushprimectrl/web-controller.sqlite`; identical snapshots are deduplicated and payloads are compressed. The browser controls the Prime through its local Remote API over Wi-Fi, so Web MIDI is not required for pitch recall, effect changes, or footswitch control.
+The browser keeps setlists and songs in that browser's local storage. Its song editor separates ordered roots with spaces and converts typed or pasted commas to spaces. Scene backups and reviewed operation progress are stored in `~/.local/share/headrushprimectrl/web-controller.sqlite`; identical snapshots are deduplicated and payloads are compressed. The browser controls the Prime through its local Remote API over Wi-Fi, so Web MIDI is not required for pitch recall, effect changes, or footswitch control.
 
 ## Tablet and pedal
 
