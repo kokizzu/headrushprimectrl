@@ -21,6 +21,8 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Keep unapplied restore previews available for reuse without listing them as recovery work; hide their counts and summarize long mismatch JSON while retaining full details.
 - [x] Keep Android's brighter blue-gray and mint palette while matching the browser's left-aligned slot/name/state order; all three effect-tile lines fit and remain readable.
 - [x] After deleting a restore backup, immediately preview the next newest backup for that rig or report that none remains; cover fallback selection with a regression test.
+- [x] Recalculate browser backup-delete eligibility whenever the dropdown selection changes; show why backups needed for partial recovery stay protected.
+- [x] Reduce post-idle Prime Remote timeouts in both clients; allow ten seconds per request and retry a failed read once without replaying writes.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 

@@ -243,6 +243,8 @@ select { accent-color: var(--accent); }
 .slot-field input { max-width: 120px; }
 .restore-controls { gap: 9px; align-items: end; }
 .restore-select { flex: 1; }
+.delete-backup-note { min-height: 0; margin: 0; color: var(--warn); font-size: 11px; line-height: 1.4; }
+.delete-backup-note:not(:empty) { margin-top: 7px; }
 .preview-box { margin-top: 12px; padding: 12px; border: 1px solid #41645d; border-radius: 10px; background: rgba(109,224,196,.06); color: #c5ded7; font-size: 11px; }
 .preview-box h4 { margin: 0 0 7px; font-size: 12px; }
 .preview-box ul { margin: 5px 0 10px; padding-left: 18px; line-height: 1.55; }

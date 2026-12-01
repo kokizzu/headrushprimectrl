@@ -89,24 +89,34 @@ export class PrimeRemoteClient {
 
   async request(endpoint, { method = 'GET', body } = {}) {
     let response;
-    try {
-      response = await this.fetchImpl(`http://${this.host}/api/v1${endpoint}`, {
-        method,
-        headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(2200),
-        redirect: 'manual',
-      });
-    } catch (error) {
-      throw new PrimeRemoteError(`Could not reach ${this.host}: ${error.message}`);
+    let responseText = '';
+    // A timed-out read is safe to retry; never replay a scene or effect write.
+    const attempts = method === 'GET' ? 2 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        response = await this.fetchImpl(`http://${this.host}/api/v1${endpoint}`, {
+          method,
+          headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(10_000),
+          redirect: 'manual',
+        });
+        if (response.ok) responseText = await response.text();
+        break;
+      } catch (error) {
+        if (method === 'GET' && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          continue;
+        }
+        throw new PrimeRemoteError(`Could not reach ${this.host}: ${error.message}`);
+      }
     }
     if (response.status === 401) throw new PrimeRemoteError('Prime requires on-pedal approval. Approve the local connection on its screen, then retry.', 401);
     if (response.status === 403) throw new PrimeRemoteError('HeadRush Remote is off or access is denied. Enable Remote in Prime Wi-Fi settings.', 403);
     if (!response.ok) throw new PrimeRemoteError(`Prime Remote returned HTTP ${response.status} for ${endpoint}`, response.status);
-    const text = await response.text();
-    if (!text.trim()) return {};
+    if (!responseText.trim()) return {};
     try {
-      return JSON.parse(text);
+      return JSON.parse(responseText);
     } catch (error) {
       throw new PrimeRemoteError(`Prime Remote returned invalid JSON for ${endpoint}: ${error.message}`, response.status);
     }

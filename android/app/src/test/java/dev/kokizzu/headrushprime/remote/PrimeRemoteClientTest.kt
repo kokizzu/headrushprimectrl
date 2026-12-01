@@ -9,8 +9,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.SocketTimeoutException
 
 class PrimeRemoteClientTest {
+    @Test
+    fun `Prime Remote reads allow a slow wake and retry a transient timeout once`() {
+        var attempts = 0
+
+        val result = withOneRemoteReadRetry {
+            attempts++
+            if (attempts == 1) throw SocketTimeoutException("first read after idle timed out")
+            "connected"
+        }
+
+        assertEquals("connected", result)
+        assertEquals(2, attempts)
+        assertEquals(10_000, PRIME_REMOTE_HTTP_TIMEOUT_MILLIS)
+    }
+
     @Test
     fun `sync maps all fourteen positions and preserves empty and unread gaps`() = runTest {
         val api = FixtureApi()

@@ -354,9 +354,7 @@ async function refreshBackups() {
       ? backupRows.map((backup) => `<option value="${escapeHtml(backup.id)}">${escapeHtml(backup.createdAt.slice(0, 16).replace('T', ' '))} · ${escapeHtml(backup.rigName)} · ${escapeHtml(backup.firmware)}</option>`).join('')
       : '<option value="">No backups yet</option>';
     select.value = backupRows.some((backup) => backup.id === previousSelection) ? previousSelection : (backupRows[0]?.id ?? '');
-    const selected = backupRows.find((backup) => backup.id === select.value);
-    el('delete-backup').disabled = !selected?.canDelete;
-    el('delete-backup').title = selected && !selected.canDelete ? 'A partial or interrupted operation still needs this recovery backup' : '';
+    refreshDeleteBackupControl();
     const attention = result.pending.filter((item) => item.status !== 'prepared' || item.progress.length > 0);
     const pending = el('pending-operations');
     pending.hidden = !attention.length;
@@ -372,6 +370,18 @@ async function refreshBackups() {
   } catch {
     // The UI still works in demo mode if the local bridge is offline.
   }
+}
+
+function refreshDeleteBackupControl() {
+  const selected = backupRows.find((backup) => backup.id === el('backup-select').value);
+  const button = el('delete-backup');
+  const note = el('delete-backup-note');
+  const protectedBackup = selected && !selected.canDelete;
+  button.disabled = !selected?.canDelete;
+  button.title = protectedBackup ? 'A partial or interrupted operation still needs this recovery backup' : '';
+  note.textContent = protectedBackup
+    ? 'Protected for partial recovery. Resume or resolve the interrupted operation before deleting this backup.'
+    : '';
 }
 
 async function prepareOverwrite() {
@@ -674,7 +684,10 @@ el('footswitch-grid').addEventListener('click', (event) => {
   if (button) void pressFootswitch(Number(button.dataset.footSwitch), button.dataset.effectState);
 });
 el('prepare-overwrite').addEventListener('click', () => void prepareOverwrite());
-el('backup-select').addEventListener('change', () => void prepareRestore());
+el('backup-select').addEventListener('change', () => {
+  refreshDeleteBackupControl();
+  void prepareRestore();
+});
 el('delete-backup').addEventListener('click', () => void deleteSelectedBackup());
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-apply-operation]');

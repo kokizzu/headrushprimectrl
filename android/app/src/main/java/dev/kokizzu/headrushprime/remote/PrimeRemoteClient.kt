@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -28,6 +29,32 @@ import java.net.URLEncoder
 data class PrimeConnection(val deviceName: String, val firmware: String, val rigId: String, val rigName: String)
 
 class PrimeRemoteException(message: String, val httpStatus: Int? = null) : Exception(message)
+
+internal const val PRIME_REMOTE_HTTP_TIMEOUT_MILLIS = 10_000
+
+/** Retry a transient read once after an idle timeout; callers must never use this for writes. */
+internal fun <T> withOneRemoteReadRetry(block: () -> T): T {
+    var firstFailure: IOException? = null
+    repeat(2) { attempt ->
+        try {
+            return block()
+        } catch (error: IOException) {
+            if (attempt > 0) {
+                firstFailure?.let(error::addSuppressed)
+                throw error
+            }
+            firstFailure = error
+            try {
+                Thread.sleep(150)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                error.addSuppressed(interrupted)
+                throw error
+            }
+        }
+    }
+    error("Remote read retry exhausted without a result")
+}
 
 /** Small transport boundary so the remote read path can be exercised without a pedal. */
 fun interface PrimeRemoteApi {
@@ -532,10 +559,15 @@ private class HttpPrimeRemoteApi(private val host: String) : PrimeRemoteApi {
         request("/object-method$path/$method", "POST", body)["methodReturnValue"]
     }
 
-    private fun request(endpoint: String, method: String = "GET", body: JSONObject? = null): Map<String, Any?> {
+    // Reads are idempotent; PUT/POST requests are never automatically replayed.
+    private fun request(endpoint: String, method: String = "GET", body: JSONObject? = null): Map<String, Any?> =
+        if (method == "GET") withOneRemoteReadRetry { requestOnce(endpoint, method, body) }
+        else requestOnce(endpoint, method, body)
+
+    private fun requestOnce(endpoint: String, method: String, body: JSONObject?): Map<String, Any?> {
         val connection = URL("http://$host/api/v1$endpoint").openConnection() as HttpURLConnection
-        connection.connectTimeout = 1800
-        connection.readTimeout = 1800
+        connection.connectTimeout = PRIME_REMOTE_HTTP_TIMEOUT_MILLIS
+        connection.readTimeout = PRIME_REMOTE_HTTP_TIMEOUT_MILLIS
         connection.instanceFollowRedirects = false
         connection.requestMethod = method
         connection.setRequestProperty("Accept", "application/json")

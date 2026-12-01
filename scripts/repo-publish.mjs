@@ -124,7 +124,7 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Refresh restore preview after backup deletion']);
+  git(['commit', '-m', 'Fix backup selection and idle timeouts']);
   console.log('Committed validated controller source.');
 } else if (operation === 'push') {
   cleanCheck();

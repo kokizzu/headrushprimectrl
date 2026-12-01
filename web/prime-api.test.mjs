@@ -82,6 +82,55 @@ test('full-size Prime identifiers accept the firmware suffix without matching ot
   assert.equal(isFullSizePrimeName('HeadRush Prime Core'), false);
 });
 
+test('Prime reads tolerate idle delays and retry once without replaying writes', async () => {
+  let readAttempts = 0;
+  const readClient = new PrimeRemoteClient('192.168.1.50', async (_url, { signal }) => {
+    readAttempts++;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 2500);
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      }, { once: true });
+    });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ warm: true }) };
+  });
+  assert.deepEqual(await readClient.properties('/Evil/Gui'), { warm: true });
+  assert.equal(readAttempts, 1);
+
+  let bodyAttempts = 0;
+  const bodyRetryClient = new PrimeRemoteClient('192.168.1.50', async () => {
+    bodyAttempts++;
+    return {
+      ok: true,
+      status: 200,
+      text: async () => {
+        if (bodyAttempts === 1) throw new Error('socket timeout while reading response');
+        return JSON.stringify({ bodyRecovered: true });
+      },
+    };
+  });
+  assert.deepEqual(await bodyRetryClient.properties('/Evil/Gui'), { bodyRecovered: true });
+  assert.equal(bodyAttempts, 2);
+
+  let retryAttempts = 0;
+  const retryClient = new PrimeRemoteClient('192.168.1.50', async () => {
+    retryAttempts++;
+    if (retryAttempts === 1) throw new Error('socket timeout after idle');
+    return { ok: true, status: 200, text: async () => JSON.stringify({ reconnected: true }) };
+  });
+  assert.deepEqual(await retryClient.properties('/Evil/Gui'), { reconnected: true });
+  assert.equal(retryAttempts, 2);
+
+  let writeAttempts = 0;
+  const writeClient = new PrimeRemoteClient('192.168.1.50', async () => {
+    writeAttempts++;
+    throw new Error('request timed out');
+  });
+  await assert.rejects(writeClient.putProperties('/Evil/Engine/FootSwitch', { SceneActive1: true }), /Could not reach/);
+  assert.equal(writeAttempts, 1);
+});
+
 test('pitch offsets and scene positions cover all chromatic notes', () => {
   assert.deepEqual(PITCH_PAD_NOTES, ['D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 'C', 'C#']);
   assert.deepEqual(NOTE_NAMES.map((note) => semitoneOffset(note, 'G')), [5, 6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4]);
@@ -206,8 +255,10 @@ test('compressed SQLite backup and operation state reopen exactly', () => {
     assert.equal(stableStringify(operation.after), stableStringify(after));
     const partial = reopened.updateOperation(operationId, { status: 'partial', progress: [1, 2], verified: [1, 2] });
     assert.equal(partial.status, 'partial');
+    assert.equal(reopened.listBackups().find((row) => row.id === backup.id).canDelete, false);
     assert.equal(reopened.deleteBackup(backup.id).deleted, false);
     reopened.updateOperation(operationId, { status: 'applied' });
+    assert.equal(reopened.listBackups().find((row) => row.id === backup.id).canDelete, true);
     assert.equal(reopened.deleteBackup(backup.id).deleted, true);
     assert.equal(reopened.getBackup(backup.id), null);
     reopened.close();
