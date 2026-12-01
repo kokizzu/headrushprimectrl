@@ -13,7 +13,8 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Confirm the physical neutral-to-D♯ sequence: switch 3B read both pitch effects OFF; switch 1B read Drop Tune `+ Down 4` ON and Up Tune OFF.
 - [x] Toggle Acoust Sim on slot 5 and D1 Dist on slot 6 through the bridge, confirm both opposite states by readback, then restore Acoust Sim OFF and D1 Dist ON.
 - [x] Reduce Android control text padding, rebuild and reinstall the APK over direct USB.
-- [ ] Unlock the itel to verify pitch recall, effect switching and backup restore from the Android UI against the pedal.
+- [x] Verify the live Android UI on the itel. Direct cable refresh reported zero Android MIDI devices, so pitch pads used Prime Remote over Wi-Fi. Prime readback confirmed D♯ on switch 1B (`+ Down 4`) and D on 1A (`+ Down 5`), Drop Tune ON and Up Tune OFF; Acoust Sim and D1 Dist were toggled and restored.
+- [x] Verify Android backup preview, confirmed delete prompt, and restore on an identical saved snapshot. The app kept the backup, applied no scene assignment changes, and the Prime readback remained unchanged.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 

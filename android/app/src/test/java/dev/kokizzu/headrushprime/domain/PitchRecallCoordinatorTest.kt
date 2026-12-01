@@ -86,6 +86,48 @@ class PitchRecallCoordinatorTest {
         assertEquals(RecallStatus.CONFIRMED, result.status)
         assertEquals(ScenePosition(1, SceneSide.B, "rig-1"), prime.lastScenePosition())
     }
+
+    @Test
+    fun `Prime Remote recalls pitch scenes when Android MIDI is unavailable`() = runTest {
+        val prime = SimulatedPrime(ResetBehavior.CLEARS).apply { disconnectMidi() }
+        val activations = mutableListOf<Pair<Int, SceneSide>>()
+        val remote = object : SceneActivationTransport {
+            override suspend fun activateSceneState(scene: Int, side: SceneSide, expectedRigId: String): SceneActivationFeedback {
+                if (expectedRigId != "rig-1") return SceneActivationFeedback(false, "Rig changed")
+                activations += scene to side
+                prime.remoteSelect(scene, side)
+                return SceneActivationFeedback(true, "Switch $scene${side.label} confirmed", commandsSent = 1)
+            }
+        }
+
+        val result = PitchRecallCoordinator(prime, prime, pause = {}, remoteActivation = remote)
+            .recall(Note.D_SHARP, Note.G)
+
+        assertEquals(RecallStatus.CONFIRMED, result.status)
+        assertEquals(listOf(3 to SceneSide.B, 1 to SceneSide.B), activations)
+        assertTrue(prime.sentControllers().isEmpty())
+        assertEquals(ScenePosition(1, SceneSide.B, "rig-1"), prime.lastScenePosition())
+    }
+
+    @Test
+    fun `unconfirmed Prime Remote activation stops before requesting the target scene`() = runTest {
+        val prime = SimulatedPrime(ResetBehavior.CLEARS).apply { disconnectMidi() }
+        val activations = mutableListOf<Pair<Int, SceneSide>>()
+        val remote = object : SceneActivationTransport {
+            override suspend fun activateSceneState(scene: Int, side: SceneSide, expectedRigId: String): SceneActivationFeedback {
+                activations += scene to side
+                return SceneActivationFeedback(false, "Prime did not confirm switch $scene${side.label}", commandsSent = 1)
+            }
+        }
+
+        val result = PitchRecallCoordinator(prime, prime, pause = {}, remoteActivation = remote)
+            .recall(Note.D_SHARP, Note.G)
+
+        assertEquals(RecallStatus.NEEDS_CALIBRATION, result.status)
+        assertEquals(listOf(3 to SceneSide.B), activations)
+        assertTrue(result.message.contains("Prime did not confirm switch 3B"))
+        assertTrue(prime.sentControllers().isEmpty())
+    }
 }
 
 private enum class ResetBehavior { CLEARS, RETAINS }
@@ -100,10 +142,11 @@ private class SimulatedPrime(
     private val boundaries = mutableListOf<Int>()
     private var last: ScenePosition? = null
     private var isConnected = true
+    private var rigAvailable = true
 
     override val connected: Boolean get() = isConnected
 
-    override suspend fun currentRigId(): String? = if (isConnected) "rig-1" else null
+    override suspend fun currentRigId(): String? = if (rigAvailable) "rig-1" else null
     override suspend fun lastScenePosition(): ScenePosition? = last
 
     override suspend fun sendControlChange(controller: Int, value: Int): Boolean {
@@ -127,6 +170,13 @@ private class SimulatedPrime(
         val next = if (states[scene] == SceneSide.A) SceneSide.B else SceneSide.A
         states[scene] = next
         last = ScenePosition(scene, next, "rig-1")
+    }
+
+    fun disconnectMidi() { isConnected = false }
+
+    fun remoteSelect(scene: Int, side: SceneSide) {
+        states[scene] = side
+        last = ScenePosition(scene, side, "rig-1")
     }
 
     fun sentControllers(): List<Int> = events.toList()

@@ -16,6 +16,16 @@ interface SceneStateReader {
     suspend fun lastScenePosition(): ScenePosition?
 }
 
+data class SceneActivationFeedback(
+    val confirmed: Boolean,
+    val message: String,
+    val commandsSent: Int = 0,
+)
+
+interface SceneActivationTransport {
+    suspend fun activateSceneState(scene: Int, side: SceneSide, expectedRigId: String): SceneActivationFeedback
+}
+
 enum class RecallStatus { CONFIRMED, SENT, NEEDS_CALIBRATION, DISCONNECTED }
 
 data class RecallResult(
@@ -32,13 +42,14 @@ class PitchRecallCoordinator(
     private val pollAttempts: Int = 5,
     private val pollDelayMillis: Long = 100,
     private val pause: suspend (Long) -> Unit = { delay(it) },
+    private val remoteActivation: SceneActivationTransport? = null,
 ) {
     private val mutex = Mutex()
 
     suspend fun recall(note: Note, playingRoot: Note): RecallResult = mutex.withLock {
         val target = recallTarget(note, playingRoot)
-        if (!midi.connected) {
-            return@withLock RecallResult(target, RecallStatus.DISCONNECTED, "MIDI is disconnected", 0)
+        if (!midi.connected && remoteActivation == null) {
+            return@withLock RecallResult(target, RecallStatus.DISCONNECTED, "MIDI and Prime Remote scene control are disconnected", 0)
         }
         val stateReader = reader
             ?: return@withLock RecallResult(
@@ -59,11 +70,32 @@ class PitchRecallCoordinator(
         }
 
         var sent = 0
+        var activationMessage: String? = null
         suspend fun activate(scene: Int, side: SceneSide): RecallStatus {
             var before = stateReader.lastScenePosition()
             val alreadyActive = before
             if (alreadyActive?.rigId != rigId && alreadyActive != null) return RecallStatus.NEEDS_CALIBRATION
             if (alreadyActive?.scene == scene && alreadyActive.state == side) return RecallStatus.CONFIRMED
+
+            if (!midi.connected) {
+                val remote = remoteActivation ?: return RecallStatus.DISCONNECTED
+                if (stateReader.currentRigId() != rigId) return RecallStatus.DISCONNECTED
+                val feedback = try {
+                    remote.activateSceneState(scene, side, rigId)
+                } catch (error: Exception) {
+                    activationMessage = error.message ?: "Prime Remote scene activation failed"
+                    return if (stateReader.currentRigId() == rigId) RecallStatus.NEEDS_CALIBRATION else RecallStatus.DISCONNECTED
+                }
+                sent += feedback.commandsSent
+                if (!feedback.confirmed) {
+                    activationMessage = feedback.message
+                    return RecallStatus.NEEDS_CALIBRATION
+                }
+                val observed = awaitPosition(stateReader, rigId, before)
+                if (observed?.scene == scene && observed.state == side) return RecallStatus.CONFIRMED
+                activationMessage = "Prime Remote reported success, but live scene readback did not confirm ${scene}${side.label}"
+                return if (stateReader.currentRigId() == rigId) RecallStatus.NEEDS_CALIBRATION else RecallStatus.DISCONNECTED
+            }
 
             repeat(2) {
                 if (!midi.connected || stateReader.currentRigId() != rigId) return RecallStatus.DISCONNECTED
@@ -93,13 +125,16 @@ class PitchRecallCoordinator(
                     target, RecallStatus.DISCONNECTED, "Connection changed during recall", sent,
                 )
                 RecallStatus.NEEDS_CALIBRATION -> return@withLock RecallResult(
-                    target, RecallStatus.NEEDS_CALIBRATION, "Could not confirm neutral G; stopped before target scene", sent,
+                    target,
+                    RecallStatus.NEEDS_CALIBRATION,
+                    activationMessage ?: "Could not confirm neutral G; stopped before target scene",
+                    sent,
                 )
             }
         }
 
         val status = activate(target.switchNumber, target.side)
-        val message = when (status) {
+        val message = activationMessage ?: when (status) {
             RecallStatus.CONFIRMED -> "${note.label} confirmed · Switch ${target.switchNumber}${target.side.label}"
             RecallStatus.SENT -> "MIDI sent; the target state was not confirmed"
             RecallStatus.NEEDS_CALIBRATION -> "Needs calibration · stopped after an unexpected scene state"

@@ -7,6 +7,8 @@ import dev.kokizzu.headrushprime.domain.PITCH_SCENE_SWITCHES
 import dev.kokizzu.headrushprime.domain.RigSceneSnapshot
 import dev.kokizzu.headrushprime.domain.SceneBlockAssignment
 import dev.kokizzu.headrushprime.domain.SceneBlockMode
+import dev.kokizzu.headrushprime.domain.SceneActivationFeedback
+import dev.kokizzu.headrushprime.domain.SceneActivationTransport
 import dev.kokizzu.headrushprime.domain.ScenePosition
 import dev.kokizzu.headrushprime.domain.SceneRigAccess
 import dev.kokizzu.headrushprime.domain.SceneSide
@@ -40,7 +42,7 @@ fun interface PrimeRemoteApi {
 class PrimeRemoteClient(
     host: String,
     private val api: PrimeRemoteApi = HttpPrimeRemoteApi(PrimeWebRemote.normalizedHost(host)),
-) : SceneStateReader, SceneRigAccess {
+) : SceneStateReader, SceneRigAccess, SceneActivationTransport {
     val host: String = PrimeWebRemote.normalizedHost(host)
     @Volatile var connectedDeviceName: String? = null
         private set
@@ -218,6 +220,123 @@ class PrimeRemoteClient(
         if (scene !in 0..7) return@withContext null
         if (currentRigId() != rigId) return@withContext null
         ScenePosition(scene + 1, side, rigId)
+    }
+
+    override suspend fun activateSceneState(
+        scene: Int,
+        side: SceneSide,
+        expectedRigId: String,
+    ): SceneActivationFeedback = withContext(Dispatchers.IO) {
+        var commandsSent = 0
+        if (scene !in 1..8) return@withContext SceneActivationFeedback(false, "Footswitch must be 1 through 8")
+        try {
+            val connection = connect()
+            if (connection.rigId != expectedRigId) throw PrimeRemoteException("Active rig changed before scene activation")
+            val path = "/Evil/Engine/FootSwitch"
+            var observed = api.properties(path)
+            val mode = observed.intProperty("ModeNew$scene", required = true)
+            val count = observed.intProperty("SceneNumberOfStates$scene", required = true)
+            if (mode != 2) throw PrimeRemoteException("Switch $scene is not configured as a scene switch")
+            if (side == SceneSide.B && count != 2) throw PrimeRemoteException("Switch $scene does not have a state B")
+            if (currentRigId() != expectedRigId) throw PrimeRemoteException("Active rig changed before scene activation; no command was sent")
+
+            val targetState = side.stateValue
+            fun activeSwitches(snapshot: Map<String, Any?>): List<Int> = (1..8).filter { snapshot["SceneActive$it"] == true }
+            fun isConfirmed(snapshot: Map<String, Any?>): Boolean {
+                if (snapshot.intValue("SceneState$scene") != targetState) return false
+                val last = snapshot.intValue("LastScene") ?: -1
+                val lastSide = snapshot.intValue("LastSceneState") ?: -1
+                return if (last >= 0) last == scene - 1 && lastSide == targetState
+                else activeSwitches(snapshot) == listOf(scene)
+            }
+            fun confirmed(snapshot: Map<String, Any?>) = SceneActivationFeedback(
+                true,
+                "Switch $scene${side.label} confirmed by Prime readback",
+                commandsSent,
+            )
+            fun unconfirmed(snapshot: Map<String, Any?>, message: String) = SceneActivationFeedback(
+                false,
+                message,
+                commandsSent,
+            )
+            suspend fun readCurrent(): Map<String, Any?> {
+                if (currentRigId() != expectedRigId) throw PrimeRemoteException("Active rig changed during scene activation")
+                val readback = api.properties(path)
+                if (currentRigId() != expectedRigId) throw PrimeRemoteException("Active rig changed during scene activation")
+                return readback
+            }
+            suspend fun write(values: Map<String, Any?>): Boolean {
+                if (currentRigId() != expectedRigId) throw PrimeRemoteException("Active rig changed before scene control")
+                commandsSent++
+                return api.putProperties(path, values)
+            }
+
+            if (isConfirmed(observed)) return@withContext confirmed(observed)
+
+            suspend fun selectRequestedSide(): Boolean {
+                if (observed.intValue("SceneState$scene") != targetState) {
+                    if (!write(mapOf("SceneState$scene" to targetState))) return false
+                    repeat(10) { attempt ->
+                        if (attempt > 0) delay(100)
+                        observed = readCurrent()
+                        if (isConfirmed(observed)) return true
+                    }
+                }
+                return isConfirmed(observed)
+            }
+
+            suspend fun activateOnce(): SceneActivationFeedback? {
+                val beforeLast = observed.intValue("LastScene") ?: -1
+                val beforeSide = observed.intValue("LastSceneState") ?: -1
+                if (!write(mapOf("SceneActive$scene" to false))) {
+                    return unconfirmed(observed, "Prime rejected release of switch $scene; no activation was sent")
+                }
+                for (attempt in 0 until 10) {
+                    if (attempt > 0) delay(100)
+                    observed = readCurrent()
+                    if (observed["SceneActive$scene"] == false) break
+                }
+                if (observed["SceneActive$scene"] != false) {
+                    return unconfirmed(observed, "Prime did not confirm release of switch $scene; no activation was sent")
+                }
+                if (!write(mapOf("SceneActive$scene" to true))) {
+                    return unconfirmed(observed, "Prime rejected activation of switch $scene; readback is unconfirmed")
+                }
+                for (attempt in 0 until 20) {
+                    if (attempt > 0) delay(100)
+                    observed = readCurrent()
+                    if (isConfirmed(observed)) return confirmed(observed)
+                    val last = observed.intValue("LastScene") ?: -1
+                    val lastSide = observed.intValue("LastSceneState") ?: -1
+                    val positionChanged = last != beforeLast || lastSide != beforeSide
+                    if (positionChanged && last >= 0 && last != scene - 1) {
+                        val actualSide = if (lastSide == 0) "A" else "B"
+                        return unconfirmed(observed, "Prime activated unexpected scene ${last + 1}$actualSide while requesting switch ${scene}${side.label}; no further command was sent")
+                    }
+                    if (last == scene - 1 && observed["SceneActive$scene"] == true) break
+                    if (last < 0 && activeSwitches(observed) == listOf(scene)) break
+                }
+                val last = observed.intValue("LastScene") ?: -1
+                val selected = last == scene - 1 || (last < 0 && activeSwitches(observed) == listOf(scene))
+                if (!selected) return unconfirmed(observed, "Prime did not confirm activation of switch $scene; no scene-side change was sent")
+                return null
+            }
+
+            if (observed["SceneActive$scene"] == true && selectRequestedSide()) {
+                return@withContext confirmed(observed)
+            }
+            val firstAttempt = activateOnce()
+            if (firstAttempt != null) return@withContext firstAttempt
+            if (isConfirmed(observed)) return@withContext confirmed(observed)
+            if (selectRequestedSide()) return@withContext confirmed(observed)
+
+            val secondAttempt = activateOnce()
+            if (secondAttempt != null) return@withContext secondAttempt
+            if (isConfirmed(observed)) return@withContext confirmed(observed)
+            unconfirmed(observed, "Prime readback did not confirm switch ${scene}${side.label}; stopped without another press")
+        } catch (error: Exception) {
+            SceneActivationFeedback(false, error.message ?: "Prime Remote scene activation failed", commandsSent)
+        }
     }
 
     suspend fun readEffects(): EffectsSnapshot = withContext(Dispatchers.IO) {

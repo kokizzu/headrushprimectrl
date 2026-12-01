@@ -207,7 +207,10 @@ private fun PrimeControllerApp(context: Context) {
             }
         }
         DisposableEffect(midi) { onDispose { midi.close() } }
-        DisposableEffect(remoteClient) { onDispose { remoteClient?.disconnect() } }
+        DisposableEffect(remoteClient) {
+            val client = remoteClient
+            onDispose { client?.disconnect() }
+        }
 
         val activeSetlist = state.selectedSetlist
         val selectedSong = state.selectedSong
@@ -219,7 +222,16 @@ private fun PrimeControllerApp(context: Context) {
                 val result = if (demoMode) {
                     PitchRecallCoordinator(demoPrime, demoPrime).recall(note, state.preferences.playingRoot)
                 } else {
-                    PitchRecallCoordinator(midi, remoteClient).recall(note, state.preferences.playingRoot)
+                    val client = remoteClient
+                    if (!midi.connected && client != null) {
+                        try {
+                            client.connect()
+                        } catch (error: Exception) {
+                            status = "Prime Remote reconnect failed: ${error.message ?: "unknown error"}"
+                            return@launch
+                        }
+                    }
+                    PitchRecallCoordinator(midi, client, remoteActivation = client).recall(note, state.preferences.playingRoot)
                 }
                 status = result.message
             }
@@ -1009,6 +1021,12 @@ private fun DeviceSettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(if (connectedName != null) "MIDI · connected to $connectedName" else "MIDI · ${devices.size} device(s) found; not connected", color = SoftText, fontSize = 12.sp)
+                Text(
+                    if (remoteConnection != null) "Pitch recall · Prime Remote over Wi-Fi is ready; USB MIDI is optional"
+                    else "Connect Prime Remote to enable Wi-Fi pitch recall when USB MIDI is unavailable",
+                    color = SoftText,
+                    fontSize = 12.sp,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = channel, onValueChange = { channel = it.filter(Char::isDigit).take(2) }, label = { Text("Channel 1–16") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
                     SmallButton("Save") {

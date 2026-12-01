@@ -28,11 +28,17 @@ if (devices.length !== 1 || !/itel/i.test(devices[0].details)) {
 
 const [device] = devices;
 const serialArgs = ['-s', device.serial];
+function captureScreen() {
+  const screenshot = run([...serialArgs, 'exec-out', 'screencap', '-p'], { encoding: null, maxBuffer: 16 * 1024 * 1024 });
+  if (!Buffer.isBuffer(screenshot) || screenshot.length < 24) throw new Error('The itel did not return a valid screenshot');
+  const width = screenshot.readUInt32BE(16);
+  const height = screenshot.readUInt32BE(20);
+  if (width < 100 || height < 100) throw new Error(`The itel reported an invalid screen size ${width}x${height}`);
+  return { screenshot, width, height };
+}
+
 run([...serialArgs, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
-const display = run([...serialArgs, 'shell', 'wm', 'size']).match(/Physical size: (\d+)x(\d+)/);
-if (!display) throw new Error('Could not read the itel display size for the ordinary lock-screen swipe');
-const width = Number(display[1]);
-const height = Number(display[2]);
+const { width, height } = captureScreen();
 run([...serialArgs, 'shell', 'input', 'swipe', String(Math.floor(width / 2)), String(Math.floor(height * 0.9)), String(Math.floor(width / 2)), String(Math.floor(height * 0.15)), '350']);
 await new Promise((resolve) => setTimeout(resolve, 800));
 run([...serialArgs, 'shell', 'am', 'force-stop', 'dev.kokizzu.headrushprime']);
@@ -46,8 +52,8 @@ if (!appPid) {
   const crash = run([...serialArgs, 'logcat', '-d', '-t', '200', '-s', 'AndroidRuntime:E']);
   throw new Error(`Prime Controller did not stay running. Recent AndroidRuntime errors:\n${crash || 'none captured'}`);
 }
-const screenshot = run([...serialArgs, 'exec-out', 'screencap', '-p'], { encoding: null, maxBuffer: 16 * 1024 * 1024 });
-if (!Buffer.isBuffer(screenshot) || screenshot.length < 1024) throw new Error('The itel did not return a valid startup screenshot');
+const { screenshot } = captureScreen();
+if (screenshot.length < 1024) throw new Error('The itel did not return a valid startup screenshot');
 const output = path.join('/tmp', 'headrushprimectrl-android-startup.png');
 writeFileSync(output, screenshot);
 const appLog = run([...serialArgs, 'logcat', '-d', '-t', '1000', '-s', 'PrimeController:I']).trim();

@@ -32,6 +32,7 @@ const allowed = [
   'make/web.mk',
   'scripts/android-install.mjs',
   'scripts/android-verify-startup.mjs',
+  'scripts/android-live-ui-verify.mjs',
   'scripts/android-gradle.mjs',
   'scripts/prime-report.mjs',
   'scripts/repo-state.mjs',

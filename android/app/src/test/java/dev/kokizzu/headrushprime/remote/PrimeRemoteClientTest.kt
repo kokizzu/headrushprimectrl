@@ -197,6 +197,64 @@ class PrimeRemoteClientTest {
         assertEquals("rig-1", position?.rigId)
     }
 
+    @Test
+    fun `scene activation selects and confirms the requested side over Prime Remote`() = runTest {
+        val api = FixtureApi()
+        val path = "/Evil/Engine/FootSwitch"
+        api.data[path] = api.data.getValue(path) + mapOf(
+            "SceneActive3" to true,
+            "LastScene" to 2,
+            "LastSceneState" to 1,
+            "SceneState3" to 1,
+        )
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        client.connect()
+
+        val result = client.activateSceneState(1, SceneSide.B, "rig-1")
+
+        assertTrue(result.confirmed)
+        assertEquals(3, result.commandsSent)
+        assertEquals(0, api.data.getValue(path)["LastScene"])
+        assertEquals(1, api.data.getValue(path)["LastSceneState"])
+        assertEquals(1, api.data.getValue(path)["SceneState1"])
+        assertEquals(true, api.data.getValue(path)["SceneActive1"])
+        assertTrue(api.events.contains("PUT:SceneActive1"))
+        assertTrue(api.events.contains("PUT:SceneState1"))
+    }
+
+    @Test
+    fun `scene activation changes side directly when the target switch is already active`() = runTest {
+        val api = FixtureApi()
+        val path = "/Evil/Engine/FootSwitch"
+        api.data[path] = api.data.getValue(path) + mapOf(
+            "SceneActive1" to true,
+            "LastScene" to 0,
+            "LastSceneState" to 0,
+            "SceneState1" to 0,
+        )
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        client.connect()
+
+        val result = client.activateSceneState(1, SceneSide.B, "rig-1")
+
+        assertTrue(result.confirmed)
+        assertEquals(listOf("PUT:SceneState1"), api.events)
+        assertEquals(1, api.data.getValue(path)["LastSceneState"])
+    }
+
+    @Test
+    fun `scene activation sends no write when the expected rig identity changed`() = runTest {
+        val api = FixtureApi()
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        client.connect()
+
+        val result = client.activateSceneState(1, SceneSide.B, "another-rig")
+
+        assertFalse(result.confirmed)
+        assertTrue(result.message.contains("Active rig changed"))
+        assertTrue(api.events.isEmpty())
+    }
+
     private class FixtureApi(
         deviceName: String = "HeadRush Prime",
         private val oneStateScene: Int? = null,
@@ -270,7 +328,25 @@ class PrimeRemoteClientTest {
                 pendingStateCreation = null
                 pendingStateCountWrite = false
             }
-            data[path] = previous + values
+            var updated = previous + values
+            val activeChange = values.entries.firstNotNullOfOrNull { entry ->
+                Regex("^SceneActive([1-8])$").matchEntire(entry.key)?.let { it.groupValues[1].toInt() to entry.value }
+            }
+            if (activeChange?.second == true) {
+                val selected = activeChange.first
+                updated = (1..8).fold(updated) { result, number -> result + ("SceneActive$number" to (number == selected)) }
+                val side = (updated["SceneState$selected"] as? Number)?.toInt() ?: 0
+                updated = updated + mapOf("LastScene" to selected - 1, "LastSceneState" to side)
+            }
+            val sceneSideChange = values.entries.firstNotNullOfOrNull { entry ->
+                Regex("^SceneState([1-8])$").matchEntire(entry.key)?.let { it.groupValues[1].toInt() to entry.value }
+            }
+            if (sceneSideChange != null && (previous["SceneActive${sceneSideChange.first}"] == true ||
+                    (previous["LastScene"] as? Number)?.toInt() == sceneSideChange.first - 1)) {
+                val side = (sceneSideChange.second as? Number)?.toInt() ?: 0
+                updated = updated + ("LastSceneState" to side)
+            }
+            data[path] = updated
             return true
         }
 
@@ -294,6 +370,7 @@ class PrimeRemoteClientTest {
                 put("Operation$scene", "")
                 put("SceneNumberOfStates$scene", if (scene == oneStateScene) 1 else 2)
                 put("SceneState$scene", 0)
+                put("SceneActive$scene", false)
                 put("LastScene", -1)
                 put("LastSceneState", 0)
                 for (second in listOf(false, true)) {
