@@ -32,6 +32,7 @@ const allowed = [
   'make/web.mk',
   'scripts/android-install.mjs',
   'scripts/android-ui-snapshot.mjs',
+  'scripts/android-setlist-ui-smoke.mjs',
   'scripts/android-verify-startup.mjs',
   'scripts/android-live-ui-verify.mjs',
   'scripts/android-gradle.mjs',
@@ -125,8 +126,8 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Align song editing and reorder controls']);
-  console.log('Committed validated controller source.');
+  git(['commit', '-m', 'Add idempotent Android setlist flow']);
+  console.log('Committed validated Android setlist automation.');
 } else if (operation === 'push') {
   cleanCheck();
   if (git(['status', '--porcelain=v1', '--untracked-files=all'])) throw new Error('Working tree is not clean after commit; refusing to push');

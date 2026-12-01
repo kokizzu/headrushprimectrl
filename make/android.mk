@@ -1,4 +1,4 @@
-.PHONY: toolchain-report android-build android-test android-install android-verify-startup android-live-ui-verify android-ui-snapshot
+.PHONY: toolchain-report android-build android-test android-install android-verify-startup android-live-ui-verify android-ui-snapshot android-setlist-final-create android-setlist-final-twc
 
 toolchain-report:
 	node scripts/toolchain-report.mjs
@@ -20,3 +20,9 @@ android-live-ui-verify:
 
 android-ui-snapshot:
 	node scripts/android-ui-snapshot.mjs
+
+android-setlist-final-create:
+	node scripts/android-setlist-ui-smoke.mjs --create-final-lists
+
+android-setlist-final-twc:
+	node scripts/android-setlist-ui-smoke.mjs --create-final-lists --twc-only
