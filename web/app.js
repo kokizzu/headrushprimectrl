@@ -390,12 +390,17 @@ function refreshDeleteBackupControl() {
   const selected = backupRows.find((backup) => backup.id === el('backup-select').value);
   const button = el('delete-backup');
   const note = el('delete-backup-note');
-  const protectedBackup = selected && !selected.canDelete;
   button.disabled = !selected?.canDelete;
-  button.title = protectedBackup ? 'A partial or interrupted operation still needs this recovery backup' : '';
-  note.textContent = protectedBackup
-    ? 'Protected for partial recovery. Resume or resolve the interrupted operation before deleting this backup.'
-    : '';
+  button.title = !selected?.canDelete
+    ? 'An applying or interrupted operation still needs this recovery backup'
+    : selected.hasPartialOperation
+      ? 'Deleting this backup also removes partial operation recovery data'
+      : '';
+  note.textContent = !selected?.canDelete
+    ? 'Protected while an operation is applying or interrupted. Resume or resolve it before deleting this backup.'
+    : selected.hasPartialOperation
+      ? 'This backup is the recovery point for a partial operation. Deleting it removes the saved snapshot and operation progress.'
+      : '';
 }
 
 async function prepareOverwrite() {
@@ -465,8 +470,11 @@ async function deleteSelectedBackup() {
   const backupId = el('backup-select').value;
   const backup = backupRows.find((item) => item.id === backupId);
   if (!backup) return setNotice('Choose a saved backup first.', 'error');
-  if (!backup.canDelete) return setNotice('This backup is retained for an interrupted or partial recovery.', 'error');
-  if (!window.confirm(`Delete backup ${backup.createdAt.slice(0, 16).replace('T', ' ')} for ${backup.rigName}? Completed operation records linked to it will also be removed.`)) return;
+  if (!backup.canDelete) return setNotice('This backup is retained for an applying or interrupted operation.', 'error');
+  const partialWarning = backup.hasPartialOperation
+    ? '\n\nThis backup is the recovery point for a partial operation. Deleting it permanently removes the saved snapshot and operation progress.'
+    : '';
+  if (!window.confirm(`Delete backup ${backup.createdAt.slice(0, 16).replace('T', ' ')} for ${backup.rigName}? Linked operation records will also be removed.${partialWarning}`)) return;
   try {
     const result = await api('/api/backups/delete', { backupId, confirm: backupId });
     if (!result.deleted) throw new Error(result.reason || 'Backup could not be deleted');

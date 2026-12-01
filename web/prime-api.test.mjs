@@ -255,13 +255,53 @@ test('compressed SQLite backup and operation state reopen exactly', () => {
     assert.equal(stableStringify(operation.after), stableStringify(after));
     const partial = reopened.updateOperation(operationId, { status: 'partial', progress: [1, 2], verified: [1, 2] });
     assert.equal(partial.status, 'partial');
-    assert.equal(reopened.listBackups().find((row) => row.id === backup.id).canDelete, false);
-    assert.equal(reopened.deleteBackup(backup.id).deleted, false);
+    assert.equal(reopened.listBackups().find((row) => row.id === backup.id).canDelete, true);
+    assert.equal(reopened.listBackups().find((row) => row.id === backup.id).hasPartialOperation, true);
     reopened.updateOperation(operationId, { status: 'applied' });
     assert.equal(reopened.listBackups().find((row) => row.id === backup.id).canDelete, true);
+    assert.equal(reopened.listBackups().find((row) => row.id === backup.id).hasPartialOperation, false);
     assert.equal(reopened.deleteBackup(backup.id).deleted, true);
     assert.equal(reopened.getBackup(backup.id), null);
     reopened.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('partial recovery backups can be deleted one by one while active operations stay protected', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'prime-backup-delete-test-'));
+  const filename = path.join(directory, 'state.sqlite');
+  const base = fixtureSnapshot();
+  const snapshots = ['partial one', 'applying', 'partial two'].map((rigName) => ({ ...base, rigName }));
+  try {
+    const store = new BackupStore(filename);
+    const backups = snapshots.map((snapshot) => store.createBackup(snapshot));
+    const operations = backups.map((backup, index) => store.createOperation({
+      backupId: backup.id,
+      kind: 'restore',
+      rigId: snapshots[index].rigId,
+      firmware: snapshots[index].firmware,
+      before: snapshots[index],
+      after: snapshots[index],
+    }));
+    store.updateOperation(operations[0], { status: 'partial', progress: [1] });
+    store.updateOperation(operations[1], { status: 'applying', progress: [1] });
+    store.updateOperation(operations[2], { status: 'partial', progress: [1, 2] });
+
+    const rows = store.listBackups();
+    assert.equal(rows.find((row) => row.id === backups[0].id).canDelete, true);
+    assert.equal(rows.find((row) => row.id === backups[0].id).hasPartialOperation, true);
+    assert.equal(rows.find((row) => row.id === backups[1].id).canDelete, false);
+    assert.equal(rows.find((row) => row.id === backups[2].id).canDelete, true);
+    assert.equal(rows.find((row) => row.id === backups[2].id).hasPartialOperation, true);
+
+    assert.equal(store.deleteBackup(backups[1].id).deleted, false);
+    assert.equal(store.deleteBackup(backups[0].id).deleted, true);
+    assert.equal(store.listBackups().some((row) => row.id === backups[2].id), true);
+    assert.equal(store.listBackups().find((row) => row.id === backups[2].id).canDelete, true);
+    assert.equal(store.deleteBackup(backups[2].id).deleted, true);
+    assert.deepEqual(store.listBackups().map((row) => row.id), [backups[1].id]);
+    store.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

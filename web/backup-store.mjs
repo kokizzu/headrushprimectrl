@@ -119,7 +119,8 @@ export class BackupStore {
   listBackups(limit = 50) {
     return this.db.prepare(`SELECT b.id, b.created_at, b.rig_id, b.rig_name, b.firmware, b.snapshot_hash,
         SUM(CASE WHEN o.status <> 'prepared' THEN 1 ELSE 0 END) AS operation_count,
-        SUM(CASE WHEN o.status IN ('applying', 'interrupted', 'partial') THEN 1 ELSE 0 END) AS active_operation_count
+        SUM(CASE WHEN o.status IN ('applying', 'interrupted') THEN 1 ELSE 0 END) AS active_operation_count,
+        SUM(CASE WHEN o.status = 'partial' THEN 1 ELSE 0 END) AS partial_operation_count
       FROM backups b LEFT JOIN operations o ON o.backup_id = b.id
       GROUP BY b.id ORDER BY b.created_at DESC LIMIT ?`).all(limit).map((row) => ({
       id: row.id,
@@ -130,6 +131,7 @@ export class BackupStore {
       snapshotHash: row.snapshot_hash,
       operationCount: Number(row.operation_count),
       canDelete: Number(row.active_operation_count || 0) === 0,
+      hasPartialOperation: Number(row.partial_operation_count || 0) > 0,
     }));
   }
 
@@ -138,7 +140,7 @@ export class BackupStore {
       const backup = this.db.prepare('SELECT id FROM backups WHERE id = ?').get(id);
       if (!backup) return { deleted: false, reason: 'Backup was not found' };
       const active = this.db.prepare(`SELECT status FROM operations WHERE backup_id = ?
-        AND status IN ('applying', 'interrupted', 'partial') LIMIT 1`).get(id);
+        AND status IN ('applying', 'interrupted') LIMIT 1`).get(id);
       if (active) return { deleted: false, reason: `Backup is needed by a ${active.status} operation` };
 
       this.db.prepare('DELETE FROM operations WHERE backup_id = ?').run(id);

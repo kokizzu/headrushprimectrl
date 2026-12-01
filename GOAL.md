@@ -8,6 +8,7 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Assign switch 4 to Acoust Sim and switch 8 to the first distortion effect in chain order (D1 Dist on the connected rig), preserving both effects' current states.
 - [x] Use green for pitch state A and lime for state B. The browser does not require Web MIDI and attempts its Prime Remote connection automatically; Android attempts Remote on startup and falls back from `headrushprime.local` to the Prime's currently verified private IP `192.168.1.202`.
 - [x] Review and restore all eight switch assignments, reuse identical backups, offer confirmed backup deletion, and safely resume an interrupted operation only after reading the live before/after state.
+- [x] Allow deleting a backup linked to a partial operation after a clear recovery-loss warning; keep backups for applying or interrupted operations protected.
 - [x] Build and install the APK; web and Android unit suites pass. Apply and read back the requested layout on the full-size Prime, firmware 5.2.0.2a405ee.
 - [x] Confirm Android auto-connect on cold start from device logcat: the full-size Prime_5520, firmware 5.2.0.2a405ee, and all 14 effect slots were read at `192.168.1.202`.
 - [x] Confirm the physical neutral-to-D♯ sequence: switch 3B read both pitch effects OFF; switch 1B read Drop Tune `+ Down 4` ON and Up Tune OFF.
