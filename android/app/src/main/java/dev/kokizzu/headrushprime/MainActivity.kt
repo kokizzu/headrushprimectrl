@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -735,8 +736,12 @@ private fun SetlistPicker(
 
 @Composable
 private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
     Row(
-        Modifier.fillMaxWidth().background(if (selected) Color(0xFF2B4947) else PanelRaised, RoundedCornerShape(8.dp)).padding(start = 3.dp, end = 3.dp),
+        Modifier.fillMaxWidth()
+            .background(if (selected) Color(0xFF2B4947) else PanelRaised, shape)
+            .border(2.dp, if (selected) Color(0xFF6DE0C4) else Color.Transparent, shape)
+            .padding(start = 3.dp, end = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

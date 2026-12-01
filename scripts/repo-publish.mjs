@@ -124,7 +124,7 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Allow deletion of partial recovery backups']);
+  git(['commit', '-m', 'Highlight the selected song card']);
   console.log('Committed validated controller source.');
 } else if (operation === 'push') {
   cleanCheck();

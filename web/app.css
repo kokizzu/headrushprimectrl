@@ -145,11 +145,15 @@ select { accent-color: var(--accent); }
 .song-list { display: grid; gap: 6px; max-height: 46vh; overflow: auto; padding-right: 3px; }
 .song-card {
   padding: 7px;
-  border: 1px solid transparent;
+  border: 2px solid transparent;
   border-radius: 12px;
   background: rgba(255,255,255,.025);
 }
-.song-card.selected { border-color: #3e8274; background: linear-gradient(120deg, rgba(109,224,196,.12), rgba(109,224,196,.035)); }
+.song-card.selected {
+  border-color: var(--accent);
+  background: linear-gradient(120deg, rgba(109,224,196,.16), rgba(109,224,196,.055));
+  box-shadow: 0 0 0 1px rgba(109,224,196,.28), 0 0 14px rgba(109,224,196,.18);
+}
 .song-main { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px; align-items: center; }
 .song-select { min-width: 0; border: 0; padding: 4px 3px; text-align: left; background: transparent; font-size: 12px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; }
 .song-tools { display: flex; gap: 1px; }

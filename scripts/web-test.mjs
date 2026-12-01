@@ -152,6 +152,7 @@ try {
   assert.match(css, /effect-target-off \.footswitch-action \{ color: #[0-9a-f]{6};/i);
   assert.match(css, /\.pending-operation > span \{ min-width: 0;/);
   assert.match(css, /\.delete-backup-note:not\(:empty\)/);
+  assert.match(css, /\.song-card\.selected \{[^}]*border-color: var\(--accent\);[^}]*box-shadow:/);
   assert.match(css, /\.pitch-pad\.selected-target/);
   assert.match(css, /\.pitch-pad\.playing-root/);
   assert.match(css, /\.root-field select\.has-selection/);
