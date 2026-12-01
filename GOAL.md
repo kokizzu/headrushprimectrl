@@ -24,6 +24,7 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Recalculate browser backup-delete eligibility whenever the dropdown selection changes; show why backups needed for partial recovery stay protected.
 - [x] Reduce post-idle Prime Remote timeouts in both clients; allow ten seconds per request and retry a failed read once without replaying writes.
 - [x] Use space-separated roots in the browser song editor, converting typed or pasted comma separators to spaces and formatting existing songs without commas.
+- [x] Widen Android's song-list column and wrap titles to two lines with lighter type so longer song names remain visible.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 

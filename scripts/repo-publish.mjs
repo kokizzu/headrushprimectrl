@@ -124,7 +124,7 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Use space-separated song roots']);
+  git(['commit', '-m', 'Show full Android song titles']);
   console.log('Committed validated controller source.');
 } else if (operation === 'push') {
   cleanCheck();

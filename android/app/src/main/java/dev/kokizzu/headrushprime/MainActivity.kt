@@ -245,7 +245,7 @@ private fun PrimeControllerApp(context: Context) {
         Surface(Modifier.fillMaxSize(), color = Ink) {
             Row(Modifier.fillMaxSize().padding(5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Column(
-                    Modifier.width(236.dp).fillMaxHeight().background(Panel, RoundedCornerShape(12.dp)).padding(6.dp),
+                    Modifier.width(250.dp).fillMaxHeight().background(Panel, RoundedCornerShape(12.dp)).padding(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text("SETLIST", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -739,7 +739,15 @@ private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: ()
         Modifier.fillMaxWidth().background(if (selected) Color(0xFF2B4947) else PanelRaised, RoundedCornerShape(8.dp)).padding(start = 3.dp, end = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(song.name, Modifier.weight(1f).clickable(onClick = onTap).padding(horizontal = 3.dp, vertical = 2.dp), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            song.name,
+            Modifier.weight(1f).clickable(onClick = onTap).padding(horizontal = 3.dp, vertical = 2.dp),
+            fontSize = 14.sp,
+            lineHeight = 17.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
         TextButtonLabel("✎", "Edit ${song.name}", onEdit)
         TextButtonLabel("×", "Delete ${song.name}", onDelete)
     }
