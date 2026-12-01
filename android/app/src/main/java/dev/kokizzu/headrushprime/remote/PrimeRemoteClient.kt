@@ -112,6 +112,7 @@ class PrimeRemoteClient(
             var setupStarted = false
             val sceneKeys = setOf(
                 "ModeNew$scene", "UserFootSwitchText$scene", "SceneNumberOfStates$scene", "Module$scene", "Operation$scene",
+                "SceneState$scene",
                 "SceneDoubleSwitch$scene", "State2SceneDoubleSwitch$scene", "ScenePathSwitch$scene", "State2ScenePathSwitch$scene",
                 "MacroColour$scene", "State2MacroColour$scene", "SceneMIDIOut$scene", "State2SceneMIDIOut$scene",
             )
@@ -182,6 +183,7 @@ class PrimeRemoteClient(
                 put("ModeNew$scene", configuration.mode)
                 put("UserFootSwitchText$scene", configuration.userLabel)
                 put("SceneNumberOfStates$scene", configuration.numberOfStates)
+                put("SceneState$scene", configuration.activeState)
                 put("Module$scene", configuration.module)
                 put("Operation$scene", configuration.operation)
                 if (configuration.mode == 2) {

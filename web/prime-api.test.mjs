@@ -98,7 +98,7 @@ const effectSlots = [
 ];
 const effectTargets = detectEffectSwitchTargets({ slots: effectSlots });
 
-test('pitch overwrite uses the left 2x3, colors A green/B lime, and assigns switches 4 and 8', () => {
+test('pitch overwrite resets every pair to A, colors A green/B lime, and assigns switches 4 and 8', () => {
   const before = fixtureSnapshot();
   const after = buildOverwrite(before, 'G', effectTargets);
   assert.deepEqual(Array.from({ length: 3 }, (_, index) => after.switches[index + 1].userLabel), ['D/D#', 'E/F', 'F#/G']);
@@ -127,6 +127,7 @@ test('pitch overwrite uses the left 2x3, colors A green/B lime, and assigns swit
   }
   assert.equal(after.switches[1].a.blocks[0].mode, 0);
   assert.equal(after.switches[1].a.midiOutPresetName, before.switches[1].a.midiOutPresetName);
+  for (const switchNumber of [1, 2, 3, 5, 6, 7]) assert.equal(after.switches[switchNumber].activeState, 0);
   assert.deepEqual(changedSceneSwitches(before, after), [1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
@@ -145,11 +146,13 @@ test('first distortion target is selected by effect-chain order', () => {
   assert.throws(() => detectEffectSwitchTargets({ slots: [{ number: 1, name: 'Acoust Sim', state: 'OFF' }] }), /No distortion/);
 });
 
-test('scene snapshots ignore selected editor tab but report assignment mismatches', () => {
+test('scene snapshots compare remembered scene sides and report assignment mismatches', () => {
   const expected = fixtureSnapshot();
   const actual = structuredClone(expected);
-  actual.switches[1].activeState = 1;
-  assert.equal(equalSceneSnapshot(expected, actual), true);
+  actual.switches[2].activeState = 1;
+  assert.equal(equalSceneSnapshot(expected, actual), false);
+  assert.match(sceneSnapshotMismatch(expected, actual), /switch 2 activeState/);
+  actual.switches[2].activeState = expected.switches[2].activeState;
   actual.switches[4].module = 'Wrong effect';
   assert.equal(equalSceneSnapshot(expected, actual), false);
   assert.match(sceneSnapshotMismatch(expected, actual), /switch 4 module/);
@@ -399,6 +402,7 @@ test('browser footswitch press confirms the active state from Prime scene readba
 
 test('scene assignment writes configure switch 4 and 8 as latching effect controls and add pitch on 7', async () => {
   const mock = mockPrime();
+  mock.footswitch.SceneState7 = 1;
   const before = await mock.client.readScenes();
   const effects = await mock.client.readEffects();
   const after = buildOverwrite(before, 'G', detectEffectSwitchTargets(effects));
@@ -415,6 +419,7 @@ test('scene assignment writes configure switch 4 and 8 as latching effect contro
   assert.equal(mock.footswitch.UserFootSwitchText7, 'C/C#');
   assert.equal(mock.footswitch.MacroColour7, 1);
   assert.equal(mock.footswitch.State2MacroColour7, 2);
+  assert.equal(mock.footswitch.SceneState7, 0);
 });
 
 test('scene writer converts a toggle into a scene before creating state B', async () => {

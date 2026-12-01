@@ -15,6 +15,7 @@ class PitchScenePlanBuilderTest {
             val config = proposal.getValue(switchNumber)
             val firstOffset = -5 + pairIndex * 2
             assertEquals(2, config.numberOfStates)
+            assertEquals(0, config.activeState)
             assertEquals(config.userLabel, config.a.label)
             assertEquals(config.userLabel, config.b.label)
             assertEquals(1, config.a.macroColour)
@@ -128,7 +129,7 @@ class PitchScenePlanBuilderTest {
                 module = "",
                 operation = "",
                 numberOfStates = 2,
-                activeState = 0,
+                activeState = if (switch == 1 || switch == 5) 1 else 0,
                 a = state("A", second = false),
                 b = state("B", second = true),
             )

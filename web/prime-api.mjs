@@ -224,7 +224,7 @@ export class PrimeRemoteClient {
     const before = await this.properties(path);
     const states = numberValue(before[`SceneNumberOfStates${scene}`], 1);
     let setupStarted = false;
-    const sceneProperty = new RegExp(`^(?:ModeNew|UserFootSwitchText|SceneNumberOfStates|Module|Operation|(?:State2)?(?:SceneDoubleSwitch|ScenePathSwitch|MacroColour|SceneMIDIOut))${scene}$|^(?:State2)?Scene${scene}_(?:[1-9]|1[0-4])_Mode$|^(?:State2)?Scene${scene}Slot(?:[1-9]|1[0-4])Preset$`);
+    const sceneProperty = new RegExp(`^(?:ModeNew|UserFootSwitchText|SceneNumberOfStates|Module|Operation|SceneState|(?:State2)?(?:SceneDoubleSwitch|ScenePathSwitch|MacroColour|SceneMIDIOut))${scene}$|^(?:State2)?Scene${scene}_(?:[1-9]|1[0-4])_Mode$|^(?:State2)?Scene${scene}Slot(?:[1-9]|1[0-4])Preset$`);
     const originalValues = Object.fromEntries(Object.entries(before).filter(([key]) => sceneProperty.test(key)));
     const rollbackSetup = async () => {
       if (!setupStarted || await this.currentRigId() !== rigId || !Object.keys(originalValues).length) return false;
@@ -295,6 +295,7 @@ export class PrimeRemoteClient {
       [`ModeNew${scene}`]: configuration.mode,
       [`UserFootSwitchText${scene}`]: configuration.userLabel,
       [`SceneNumberOfStates${scene}`]: configuration.numberOfStates,
+      [`SceneState${scene}`]: configuration.activeState,
       [`Module${scene}`]: configuration.module,
       [`Operation${scene}`]: configuration.operation,
     };
@@ -593,7 +594,7 @@ export function detectEffectSwitchTargets(effects) {
 function comparableSwitch(configuration) {
   if (!configuration) return configuration;
   const { activeState, a, b, ...stable } = configuration;
-  return stable.mode === 2 ? { ...stable, a, b } : stable;
+  return stable.mode === 2 ? { ...stable, activeState, a, b } : stable;
 }
 
 export function equalSceneSwitch(left, right) {
@@ -698,6 +699,7 @@ export function buildOverwrite(snapshot, playingRoot, effectTargets) {
       userLabel: label,
       mode: 2,
       numberOfStates: 2,
+      activeState: 0,
       a: { ...configure(current.a, firstOffset), label, macroColour: 1 },
       b: { ...configure(current.b, firstOffset + 1), label, macroColour: 2 },
     };

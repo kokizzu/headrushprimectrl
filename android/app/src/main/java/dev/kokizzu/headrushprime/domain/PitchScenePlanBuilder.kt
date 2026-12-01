@@ -43,6 +43,7 @@ object PitchScenePlanBuilder {
                 userLabel = label,
                 mode = 2,
                 numberOfStates = 2,
+                activeState = 0,
                 a = configure(current.a, firstOffset, color = 1).copy(label = label),
                 b = configure(current.b, firstOffset + 1, color = 2).copy(label = label),
             )

@@ -122,6 +122,22 @@ class PrimeRemoteClientTest {
     }
 
     @Test
+    fun `scene writer persists and reads back the requested remembered side`() = runTest {
+        val api = FixtureApi()
+        val path = "/Evil/Engine/FootSwitch"
+        api.data[path] = api.data.getValue(path) + mapOf("SceneState1" to 1)
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        val before = client.readScenes()!!.switches.getValue(1)
+        assertEquals(1, before.activeState)
+
+        assertTrue(client.writeScene(1, before.copy(activeState = 0)))
+
+        assertEquals(0, api.data.getValue(path)["SceneState1"])
+        assertTrue(api.events.any { it.contains("SceneState1") })
+        assertEquals(0, client.readScenes()!!.switches.getValue(1).activeState)
+    }
+
+    @Test
     fun `scene writer creates a scene before adding the second state to a toggle`() = runTest {
         val api = FixtureApi(oneStateScene = 7)
         val path = "/Evil/Engine/FootSwitch"

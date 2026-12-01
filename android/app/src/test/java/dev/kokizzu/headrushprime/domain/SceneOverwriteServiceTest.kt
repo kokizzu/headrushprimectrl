@@ -260,7 +260,7 @@ class SceneOverwriteServiceTest {
                 module = "",
                 operation = "",
                 numberOfStates = 2,
-                activeState = 0,
+                activeState = if (switch == 1 || switch == 5) 1 else 0,
                 a = SceneStateConfig("Switch $switch A", listOf(
                     SceneBlockAssignment(1, "Drop Tune", "+ Down 5", SceneBlockMode.ON),
                     SceneBlockAssignment(2, "Up Tune", "+ Up 2", SceneBlockMode.OFF),
@@ -283,6 +283,7 @@ class SceneOverwriteServiceTest {
         for (switchNumber in 1..8) {
             val planned = expected.getValue(switchNumber)
             val readback = actual.getValue(switchNumber)
+            assertEquals(planned.activeState, readback.activeState)
             assertEquals(planned.userLabel, readback.userLabel)
             assertEquals(planned.mode, readback.mode)
             assertEquals(planned.module, readback.module)

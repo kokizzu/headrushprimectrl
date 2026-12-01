@@ -277,7 +277,9 @@ class SceneOverwriteService(
         if (actual == null || expected == null) return false
         val sameAssignment = actual.copy(activeState = expected.activeState, a = expected.a, b = expected.b) == expected
         val usesSceneStates = actual.mode == 2 && expected.mode == 2
-        return sameAssignment && (!usesSceneStates || (actual.a == expected.a && actual.b == expected.b))
+        return sameAssignment && (!usesSceneStates || (
+            actual.activeState == expected.activeState && actual.a == expected.a && actual.b == expected.b
+        ))
     }
 
     private fun fail(status: SceneMaintenanceStatus, detail: String, backupId: String? = null) =
