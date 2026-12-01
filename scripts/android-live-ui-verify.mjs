@@ -132,9 +132,22 @@ async function tapText(label) {
   const node = nodes.find((item) => (item.text === label || item['content-desc'] === label) && item.bounds)
     ?? nodes.find((item) => matchText(item, label) && item.bounds);
   if (!node) throw new Error(`Android UI label '${label}' had no tappable bounds`);
+  await tapNode(node);
+}
+
+async function tapNode(node) {
+  if (!node?.bounds) throw new Error('Android UI node had no tappable bounds');
   const [left, top, right, bottom] = node.bounds;
   run([...serialArgs, 'shell', 'input', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2))]);
   await wait(500);
+}
+
+async function tapPadByScene(sceneLabel) {
+  const { nodes } = await waitForText(`switch ${sceneLabel}`);
+  const node = nodes.find((item) => item.text?.includes(`switch ${sceneLabel}`) && item.bounds)
+    ?? nodes.find((item) => item['content-desc']?.includes(`switch ${sceneLabel}`) && item.bounds);
+  if (!node) throw new Error(`Android pad for switch ${sceneLabel} had no tappable accessibility bounds`);
+  await tapNode(node);
 }
 
 run([...serialArgs, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
@@ -228,13 +241,35 @@ for (let attempt = 0; attempt < 6; attempt++) {
 }
 await tapText('Done');
 ui = await waitForText('Prime Remote connected', 8);
+await tapText('Sync effects 1–14');
+ui = await waitForText('Synced +0 G D', 12);
+const syncedEffects = await post('/api/prime/effects', { host });
+if (syncedEffects.rigId !== connection.rigId || syncedEffects.slots?.length !== 14 ||
+    syncedEffects.slots.some((slot) => slot.evidence !== 'CONFIRMED')) {
+  throw new Error('Android effect sync did not return fourteen confirmed slots for the connected rig');
+}
+const syncedUi = await dumpUi();
+const visibleEffectText = syncedUi.nodes.map((node) => node.text || node['content-desc'] || '').filter(Boolean);
+for (const slot of syncedEffects.slots) {
+  const expectedName = `${slot.number} ${slot.name ?? 'Unread slot'}`;
+  if (!visibleEffectText.includes(expectedName)) throw new Error(`Android effect sync did not display '${expectedName}'`);
+}
+for (const evidence of ['ON · CONFIRMED', 'OFF · CONFIRMED', 'EMPTY · CONFIRMED']) {
+  if (!visibleEffectText.some((label) => label.includes(evidence))) throw new Error(`Android effect sync did not display '${evidence}' state evidence`);
+}
+const effectsSyncScreenshot = path.join('/tmp', 'headrushprimectrl-android-effects-sync.png');
+writeFileSync(effectsSyncScreenshot, captureScreen().screenshot);
 const pitchPadVerification = [];
 const originalPosition = await post('/api/prime/state', { host });
 const originalScene = originalPosition.lastScene;
 try {
   if (originalScene?.scene !== 3 || originalScene?.side !== 'B') {
-    const neutral = await post('/api/prime/scene/activate', { host, switchNumber: 3, side: 'B', rigId: connection.rigId });
-    if (!neutral.confirmed) throw new Error(neutral.message || 'Could not set a verified neutral starting scene');
+    await tapPadByScene('3B');
+    await waitForText('G confirmed · Switch 3B', 12);
+    const neutral = await post('/api/prime/state', { host });
+    if (neutral.rigId !== connection.rigId || neutral.lastScene?.scene !== 3 || neutral.lastScene?.side !== 'B') {
+      throw new Error('Android G pad did not establish the verified neutral scene 3B');
+    }
   }
   for (const target of [
     { note: 'D♯', side: 'B', preset: '+ Down 4' },
@@ -395,6 +430,7 @@ writeFileSync(output, screenshot);
 console.log(`Live Android UI verified on ${device.details}; Prime Remote connected, demo mode off, screenshot: ${output}`);
 console.log(`Android MIDI refresh: ${midiSummary}; devices: ${JSON.stringify(midiDevices)}${midiConnectedName ? `; connected: ${midiConnectedName}` : ''}`);
 console.log(`Android pitch-pad recall confirmed by Prime readback over ${midiConnectedName ? 'USB MIDI' : 'Prime Remote Wi-Fi'}: ${JSON.stringify(pitchPadVerification)}`);
+console.log(`Android UI effect sync confirmed ${syncedEffects.slots.length}/14 Prime slots with every slot label visible; screenshot: ${effectsSyncScreenshot}`);
 console.log(`Android effect controls toggled and restored: ${JSON.stringify(toggles)}`);
 console.log(`Android backup restore UI: ${restoreOutcome}`);
 console.log(`Visible controls: ${labels.filter((label) => /D♯|switch 1B|EFFECTS|Acoust Sim|D1 Dist|Sync effects|Overwrite scenes|Restore backup/.test(label)).join(' | ')}`);

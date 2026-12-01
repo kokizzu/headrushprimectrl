@@ -2,6 +2,18 @@ export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A',
 export const PITCH_PAD_NOTES = ['D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 'C', 'C#'];
 export const PITCH_SCENE_SWITCHES = [1, 2, 3, 5, 6, 7];
 
+export function primeHostCandidates(value, fallbackHost = null) {
+  const host = normalizeHost(value);
+  if (host.toLowerCase() !== 'headrushprime.local' || !fallbackHost) return [host];
+  const fallback = normalizeHost(fallbackHost);
+  return fallback.toLowerCase() === host.toLowerCase() ? [host] : [host, fallback];
+}
+
+export function isPrimeHostUnreachable(error) {
+  const message = String(error?.message ?? error ?? '');
+  return /^Could not reach\b/.test(message) || ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ETIMEDOUT'].includes(error?.code);
+}
+
 export function isFullSizePrimeName(value) {
   return /^HeadRush Prime(?:_\d+)?$/i.test(String(value ?? '').trim());
 }

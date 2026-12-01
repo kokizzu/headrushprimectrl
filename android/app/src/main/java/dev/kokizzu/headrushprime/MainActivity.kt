@@ -132,7 +132,7 @@ private val Panel = Color(0xFF1A2028)
 private val PanelRaised = Color(0xFF242C36)
 private val Accent = Color(0xFF50C8B2)
 private val SoftText = Color(0xFFB6C1CD)
-private val CompactButtonPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+private val CompactButtonPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
 
 @Composable
 private fun Button(
@@ -242,10 +242,10 @@ private fun PrimeControllerApp(context: Context) {
         }
 
         Surface(Modifier.fillMaxSize(), color = Ink) {
-            Row(Modifier.fillMaxSize().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxSize().padding(5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Column(
-                    Modifier.width(236.dp).fillMaxHeight().background(Panel, RoundedCornerShape(12.dp)).padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.width(236.dp).fillMaxHeight().background(Panel, RoundedCornerShape(12.dp)).padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text("SETLIST", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     SetlistPicker(
@@ -279,12 +279,12 @@ private fun PrimeControllerApp(context: Context) {
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    Button(onClick = { settingsOpen = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Button(onClick = { settingsOpen = true }, modifier = Modifier.fillMaxWidth().height(36.dp)) {
                         Text("Device settings")
                     }
                 }
 
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Prime Controller", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         if (demoMode) StatusChip("DEMO MODE", Color(0xFFFFC857))
@@ -292,7 +292,7 @@ private fun PrimeControllerApp(context: Context) {
                         Button(onClick = {
                             runCatching { PrimeWebRemote.open(context, state.preferences.primeHost) }
                                 .onFailure { status = it.message ?: "Could not open HeadRush Remote" }
-                        }, modifier = Modifier.height(48.dp)) { Text("Open Web Editor") }
+                        }, modifier = Modifier.height(36.dp)) { Text("Open Web Editor") }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -304,22 +304,22 @@ private fun PrimeControllerApp(context: Context) {
                         selectedSong?.let { song ->
                             Text(song.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             song.roots.forEachIndexed { index, root ->
-                                Button(onClick = { performanceTap(root) }, modifier = Modifier.height(48.dp)) {
+                                Button(onClick = { performanceTap(root) }, modifier = Modifier.height(36.dp)) {
                                     Text("${index + 1} · ${root.label}")
                                 }
                             }
                         } ?: Text("Select a song or target pad", color = SoftText, fontSize = 13.sp)
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val pads = listOf(Note.D, Note.D_SHARP, Note.E, Note.F, Note.F_SHARP, Note.G, Note.G_SHARP, Note.A, Note.A_SHARP, Note.B, Note.C, Note.C_SHARP)
                         pads.chunked(6).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                                 row.forEach { note ->
                                     val target = recallTarget(note, state.preferences.playingRoot)
                                     Button(
                                         onClick = { performanceTap(note) },
-                                        modifier = Modifier.weight(1f).height(62.dp),
+                                        modifier = Modifier.weight(1f).height(44.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = if (selectedSong?.roots?.contains(note) == true) Color(0xFF315B58) else PanelRaised),
                                     ) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -394,12 +394,12 @@ private fun PrimeControllerApp(context: Context) {
                                         }
                                 }
                             }
-                        }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Sync effects 1–14") }
+                        }, modifier = Modifier.weight(1f).height(36.dp)) { Text("Sync effects 1–14") }
                         Button(onClick = {
                             overwritePlan = null
                             maintenanceStatus = ""
                             overwriteOpen = true
-                        }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Overwrite scenes…") }
+                        }, modifier = Modifier.weight(1f).height(36.dp)) { Text("Overwrite scenes…") }
                         Button(onClick = {
                             val client = remoteClient
                             if (client == null || demoMode) {
@@ -423,7 +423,7 @@ private fun PrimeControllerApp(context: Context) {
                                     maintenanceBusy = false
                                 }
                             }
-                        }, enabled = remoteClient != null && !demoMode && !maintenanceBusy, modifier = Modifier.weight(1f).height(48.dp)) { Text("Restore backup") }
+                        }, enabled = remoteClient != null && !demoMode && !maintenanceBusy, modifier = Modifier.weight(1f).height(36.dp)) { Text("Restore backup") }
                     }
                 }
             }
@@ -677,7 +677,7 @@ private fun SetlistPicker(
     var expanded by remember { mutableStateOf(false) }
     val selected = setlists.firstOrNull { it.id == selectedId }
     Box {
-        Button(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+        Button(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().height(36.dp)) {
             Text(selected?.let { "${it.date} ${it.title}" } ?: "Choose setlist", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -700,7 +700,7 @@ private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: ()
         Modifier.fillMaxWidth().background(if (selected) Color(0xFF2B4947) else PanelRaised, RoundedCornerShape(8.dp)).padding(start = 3.dp, end = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(song.name, Modifier.weight(1f).clickable(onClick = onTap).padding(horizontal = 6.dp, vertical = 6.dp), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(song.name, Modifier.weight(1f).clickable(onClick = onTap).padding(horizontal = 3.dp, vertical = 2.dp), fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
         TextButtonLabel("✎", "Edit ${song.name}", onEdit)
         TextButtonLabel("×", "Delete ${song.name}", onDelete)
     }
@@ -708,7 +708,7 @@ private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: ()
 
 @Composable
 private fun TextButtonLabel(label: String, description: String, onClick: () -> Unit) {
-    Button(onClick = onClick, modifier = Modifier.sizeIn(minWidth = 42.dp, minHeight = 48.dp)) {
+    Button(onClick = onClick, modifier = Modifier.sizeIn(minWidth = 36.dp, minHeight = 36.dp)) {
         Text(label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
     }
 }
@@ -728,7 +728,7 @@ private fun EffectButton(slot: EffectSlot, modifier: Modifier = Modifier, onClic
     }
     Button(
         onClick = onClick,
-        modifier = modifier.height(62.dp),
+        modifier = modifier.height(44.dp),
         enabled = slot.state != SlotState.EMPTY,
         colors = ButtonDefaults.buttonColors(containerColor = when (slot.state) {
             SlotState.ON -> Color(0xFF315B58)
@@ -748,7 +748,7 @@ private fun EffectButton(slot: EffectSlot, modifier: Modifier = Modifier, onClic
 private fun NotePicker(value: Note, onSelect: (Note) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        Button(onClick = { expanded = true }, modifier = Modifier.height(48.dp)) { Text(value.label) }
+        Button(onClick = { expanded = true }, modifier = Modifier.height(36.dp)) { Text(value.label) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             Note.chromatic.forEach { note -> DropdownMenuItem(text = { Text(note.label) }, onClick = { expanded = false; onSelect(note) }) }
         }
@@ -757,13 +757,13 @@ private fun NotePicker(value: Note, onSelect: (Note) -> Unit) {
 
 @Composable
 private fun SmallButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick = onClick, enabled = enabled, modifier = Modifier.height(48.dp)) { Text(label, fontSize = 12.sp) }
+    Button(onClick = onClick, enabled = enabled, modifier = Modifier.height(36.dp)) { Text(label, fontSize = 12.sp) }
 }
 
 @Composable
 private fun StatusChip(text: String, color: Color) {
     Surface(color = color.copy(alpha = .18f), shape = RoundedCornerShape(20.dp)) {
-        Text(text, Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(text, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -787,7 +787,7 @@ private fun PitchOverwriteDialog(
         text = {
             Column(
                 Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(rigName?.let { "Connected · $it" } ?: "No Prime Remote connection", color = if (connected) Accent else SoftText)
                 Text("The app saves and reopens a full eight-switch backup before writing. Prime's Save Rig commits the whole rig, so save or discard any other pending editor changes first; this backup covers scene assignments only.", color = SoftText, fontSize = 12.sp)
@@ -823,7 +823,7 @@ private fun PitchOverwriteDialog(
                             }
                         }
                     }
-                    Button(onClick = onOpenEditor, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Open Web Editor") }
+                    Button(onClick = onOpenEditor, modifier = Modifier.fillMaxWidth().height(36.dp)) { Text("Open Web Editor") }
                 }
                 if (status.isNotBlank()) Text(status, color = if (busy) SoftText else Accent, fontSize = 12.sp)
             }
@@ -928,10 +928,10 @@ private fun SetlistEditorDialog(initial: Setlist?, onDismiss: () -> Unit, onSave
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "New setlist" else "Edit setlist") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Button(onClick = {
                     DatePickerDialog(context, { _, year, month, day -> date = LocalDate.of(year, month + 1, day) }, date.year, date.monthValue - 1, date.dayOfMonth).show()
-                }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Date · $date") }
+                }, modifier = Modifier.fillMaxWidth().height(36.dp)) { Text("Date · $date") }
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
                 error?.let { Text(it, color = Color(0xFFFF8A80)) }
             }
@@ -981,7 +981,7 @@ private fun SongEditorDialog(initial: Song?, onDismiss: () -> Unit, onSave: (Str
 private fun RootSelect(value: Note, onSelect: (Note) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        Button(onClick = { expanded = true }, modifier = Modifier.height(48.dp).width(70.dp)) { Text(value.label) }
+        Button(onClick = { expanded = true }, modifier = Modifier.height(36.dp).width(70.dp)) { Text(value.label) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             Note.chromatic.forEach { note -> DropdownMenuItem(text = { Text(note.label) }, onClick = { expanded = false; onSelect(note) }) }
         }
@@ -1018,7 +1018,7 @@ private fun DeviceSettingsDialog(
         text = {
             Column(
                 Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(if (connectedName != null) "MIDI · connected to $connectedName" else "MIDI · ${devices.size} device(s) found; not connected", color = SoftText, fontSize = 12.sp)
                 Text(
@@ -1036,9 +1036,9 @@ private fun DeviceSettingsDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(onClick = { onRefresh(); showDevices = true }, modifier = Modifier.height(48.dp)) { Text("Find MIDI") }
+                    Button(onClick = { onRefresh(); showDevices = true }, modifier = Modifier.height(36.dp)) { Text("Find MIDI") }
                     Box {
-                        Button(onClick = { showDevices = true }, modifier = Modifier.height(48.dp)) { Text(chosenDevice?.name ?: "Choose device") }
+                        Button(onClick = { showDevices = true }, modifier = Modifier.height(36.dp)) { Text(chosenDevice?.name ?: "Choose device") }
                         DropdownMenu(expanded = showDevices, onDismissRequest = { showDevices = false }) {
                             devices.forEach { device -> DropdownMenuItem(text = { Text("${device.name} · to ${device.inputPorts}/from ${device.outputPorts}") }, onClick = {
                                 chosenDevice = device
@@ -1051,19 +1051,19 @@ private fun DeviceSettingsDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(Modifier.weight(1f)) {
-                        Button(onClick = { showInputPorts = true }, enabled = (chosenDevice?.inputPorts ?: 0) > 0, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("To Prime · port $inputPort") }
+                        Button(onClick = { showInputPorts = true }, enabled = (chosenDevice?.inputPorts ?: 0) > 0, modifier = Modifier.fillMaxWidth().height(36.dp)) { Text("To Prime · port $inputPort") }
                         DropdownMenu(expanded = showInputPorts, onDismissRequest = { showInputPorts = false }) {
                             repeat(chosenDevice?.inputPorts ?: 0) { port -> DropdownMenuItem(text = { Text("To Prime · port $port") }, onClick = { inputPort = port; showInputPorts = false }) }
                         }
                     }
                     Box(Modifier.weight(1f)) {
-                        Button(onClick = { showOutputPorts = true }, enabled = chosenDevice != null, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(outputPort?.let { "From Prime · port $it" } ?: "From Prime · none") }
+                        Button(onClick = { showOutputPorts = true }, enabled = chosenDevice != null, modifier = Modifier.fillMaxWidth().height(36.dp)) { Text(outputPort?.let { "From Prime · port $it" } ?: "From Prime · none") }
                         DropdownMenu(expanded = showOutputPorts, onDismissRequest = { showOutputPorts = false }) {
                             DropdownMenuItem(text = { Text("No MIDI feedback port") }, onClick = { outputPort = null; showOutputPorts = false })
                             repeat(chosenDevice?.outputPorts ?: 0) { port -> DropdownMenuItem(text = { Text("From Prime · port $port") }, onClick = { outputPort = port; showOutputPorts = false }) }
                         }
                     }
-                    Button(onClick = { chosenDevice?.let { onConnect(it, inputPort, outputPort) } }, enabled = chosenDevice?.inputPorts?.let { inputPort in 0 until it } == true, modifier = Modifier.height(48.dp)) { Text("Connect") }
+                    Button(onClick = { chosenDevice?.let { onConnect(it, inputPort, outputPort) } }, enabled = chosenDevice?.inputPorts?.let { inputPort in 0 until it } == true, modifier = Modifier.height(36.dp)) { Text("Connect") }
                 }
                 HorizontalDivider()
                 Text("HeadRush Remote · browser editor + scene backup API", fontWeight = FontWeight.Bold)
@@ -1072,26 +1072,26 @@ private fun DeviceSettingsDialog(
                     Button(onClick = {
                     onChange(preferences.copy(primeHost = host.trim()))
                     onOpenEditor()
-                    }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Open Web Editor") }
+                    }, modifier = Modifier.weight(1f).height(36.dp)) { Text("Open Web Editor") }
                     Button(onClick = {
                         onChange(preferences.copy(primeHost = host.trim()))
                         message = "Checking editor host…"
                         onCheckEditor(host)
-                    }, modifier = Modifier.height(48.dp)) { Text("Check") }
+                    }, modifier = Modifier.height(36.dp)) { Text("Check") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(onClick = {
                         onChange(preferences.copy(primeHost = host.trim()))
                         onConnectRemote(host)
-                    }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Connect Prime API") }
-                    Button(onClick = onDisconnectRemote, enabled = remoteConnection != null, modifier = Modifier.height(48.dp)) { Text("Disconnect") }
+                    }, modifier = Modifier.weight(1f).height(36.dp)) { Text("Connect Prime API") }
+                    Button(onClick = onDisconnectRemote, enabled = remoteConnection != null, modifier = Modifier.height(36.dp)) { Text("Disconnect") }
                 }
                 Text(remoteConnection ?: "Remote API · not connected", color = SoftText, fontSize = 12.sp)
                 Text("The API uses an undocumented local HTTP interface. Effect sync and recall feedback only read from it. Scene writes occur only after a backed-up before/after preview and explicit confirmation; model/firmware compatibility still needs a full-size Prime test. Open the official editor to approve or inspect the connection. Reconnecting MIDI sends no performance messages.", color = SoftText, fontSize = 12.sp)
                 if (preferences.demoMode) {
-                    Button(onClick = { onChange(preferences.copy(demoMode = false)) }, modifier = Modifier.height(48.dp)) { Text("Exit demo mode") }
+                    Button(onClick = { onChange(preferences.copy(demoMode = false)) }, modifier = Modifier.height(36.dp)) { Text("Exit demo mode") }
                 } else {
-                    Button(onClick = { onChange(preferences.copy(demoMode = true)) }, modifier = Modifier.height(48.dp)) { Text("Enter demo mode") }
+                    Button(onClick = { onChange(preferences.copy(demoMode = true)) }, modifier = Modifier.height(36.dp)) { Text("Enter demo mode") }
                 }
                 message?.let { Text(it, color = SoftText) }
             }

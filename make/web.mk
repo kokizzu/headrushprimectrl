@@ -1,4 +1,4 @@
-.PHONY: web-test web-serve web-open web-restart-plan web-restart web-check-prime web-verify-dsharp web-verify-latches web-backup-list web-overwrite-preview web-operation-apply web-restore-preview web-restore-apply
+.PHONY: web-test web-serve web-open web-restart-plan web-restart web-check-prime web-verify-dsharp web-verify-latches web-backup-list web-overwrite-preview web-overwrite-preview-root-a web-operation-apply web-restore-preview web-restore-apply
 
 web-test:
 	node scripts/web-test.mjs
@@ -29,6 +29,9 @@ web-backup-list:
 
 web-overwrite-preview:
 	node scripts/web-operation.mjs preview
+
+web-overwrite-preview-root-a:
+	node scripts/web-operation.mjs preview A
 
 web-operation-apply:
 	node scripts/web-operation.mjs apply

@@ -12,9 +12,10 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Confirm Android auto-connect on cold start from device logcat: the full-size Prime_5520, firmware 5.2.0.2a405ee, and all 14 effect slots were read at `192.168.1.202`.
 - [x] Confirm the physical neutral-to-D♯ sequence: switch 3B read both pitch effects OFF; switch 1B read Drop Tune `+ Down 4` ON and Up Tune OFF.
 - [x] Toggle Acoust Sim on slot 5 and D1 Dist on slot 6 through the bridge, confirm both opposite states by readback, then restore Acoust Sim OFF and D1 Dist ON.
-- [x] Reduce Android control text padding, rebuild and reinstall the APK over direct USB.
-- [x] Verify the live Android UI on the itel. Direct cable refresh reported zero Android MIDI devices, so pitch pads used Prime Remote over Wi-Fi. Prime readback confirmed D♯ on switch 1B (`+ Down 4`) and D on 1A (`+ Down 5`), Drop Tune ON and Up Tune OFF; Acoust Sim and D1 Dist were toggled and restored.
-- [x] Verify Android backup preview, confirmed delete prompt, and restore on an identical saved snapshot. The app kept the backup, applied no scene assignment changes, and the Prime readback remained unchanged.
+- [x] Compact Android control spacing: common controls are 36 dp, pitch/effect pads are 44 dp, and screen/settings gaps and button insets are reduced. Rebuilt and reinstalled over direct USB; inspected `/tmp/headrushprimectrl-android-live.png` on the tablet.
+- [x] Verify the compact live Android UI on the itel. Direct cable refresh reported zero Android MIDI devices, so pitch pads used Prime Remote over Wi-Fi. Prime readback confirmed D♯ on switch 1B (`+ Down 4`) and D on 1A (`+ Down 5`), Drop Tune ON and Up Tune OFF; all 14 effect slots were visible with confirmed state evidence; Acoust Sim and D1 Dist were toggled and restored.
+- [x] Verify Android backup preview and delete confirmation. The selected backup was kept; restore was canceled because the saved snapshot could not be proven identical to the live assignments.
+- [x] Re-run the Android unit suite and web suite after the final spacing change; Android build/install and the live tablet flow passed. The web suite passed 20/20.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 

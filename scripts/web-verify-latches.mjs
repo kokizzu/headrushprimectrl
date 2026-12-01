@@ -1,11 +1,12 @@
-import { isFullSizePrimeName, normalizeHost } from '../web/prime-api.mjs';
+import { isFullSizePrimeName, isPrimeHostUnreachable, normalizeHost, primeHostCandidates } from '../web/prime-api.mjs';
 
 const loopbackHosts = new Set(['127.0.0.1', '::1', 'localhost']);
 const bridge = new URL(process.env.PRIME_CONTROLLER_URL || 'http://127.0.0.1:8765/');
 if (bridge.protocol !== 'http:' || !loopbackHosts.has(bridge.hostname)) {
   throw new Error('PRIME_CONTROLLER_URL must point to the local loopback bridge');
 }
-const host = normalizeHost(process.env.PRIME_HOST || 'headrushprime.local');
+const explicitHost = process.env.PRIME_HOST;
+const requestedHost = normalizeHost(explicitHost || 'headrushprime.local');
 const targets = [
   { number: 5, name: 'Acoust Sim' },
   { number: 6, name: 'D1 Dist' },
@@ -28,6 +29,21 @@ async function post(path, body = {}) {
   return result;
 }
 
+async function connectPrime() {
+  const candidates = explicitHost ? [requestedHost] : primeHostCandidates(requestedHost, process.env.PRIME_FALLBACK_HOST);
+  let lastError;
+  for (const candidate of candidates) {
+    try {
+      return { host: candidate, connection: await post('/api/prime/connect', { host: candidate }) };
+    } catch (error) {
+      lastError = error;
+      if (candidate === candidates.at(-1) || !isPrimeHostUnreachable(error)) throw error;
+      console.log(`Prime host ${candidate} was unreachable; trying ${candidates[candidates.indexOf(candidate) + 1]}`);
+    }
+  }
+  throw lastError || new Error('Prime connection failed');
+}
+
 function findSlot(snapshot, expected) {
   const slot = snapshot.slots?.find((item) => item.number === expected.number);
   if (!slot || slot.name !== expected.name || slot.evidence !== 'CONFIRMED' || !['ON', 'OFF'].includes(slot.state)) {
@@ -36,7 +52,7 @@ function findSlot(snapshot, expected) {
   return slot;
 }
 
-const connection = await post('/api/prime/connect', { host });
+const { host, connection } = await connectPrime();
 if (!isFullSizePrimeName(connection.deviceName)) throw new Error(`Expected a full-size HeadRush Prime, received ${connection.deviceName}`);
 if (!connection.rigId) throw new Error('Prime did not report an active rig ID');
 

@@ -9,10 +9,12 @@ import {
   changedSceneSwitches,
   detectEffectSwitchTargets,
   equalSceneSnapshot,
+  isPrimeHostUnreachable,
   isFullSizePrimeName,
   normalizeHost,
   NOTE_NAMES,
   PITCH_PAD_NOTES,
+  primeHostCandidates,
   PrimeRemoteClient,
   recallTarget,
   sceneSnapshotMismatch,
@@ -61,6 +63,15 @@ test('Prime hosts are restricted to local names and private IPv4 addresses', () 
   assert.equal(normalizeHost('192.168.1.42'), '192.168.1.42');
   assert.throws(() => normalizeHost('public.example.com'));
   assert.throws(() => normalizeHost('192.168.1.42/path'));
+});
+
+test('the browser only falls back from the Prime mDNS name on a reachability failure', () => {
+  assert.deepEqual(primeHostCandidates('headrushprime.local'), ['headrushprime.local']);
+  assert.deepEqual(primeHostCandidates('headrushprime.local', 'prime-alt.local'), ['headrushprime.local', 'prime-alt.local']);
+  assert.deepEqual(primeHostCandidates('192.168.1.42'), ['192.168.1.42']);
+  assert.equal(isPrimeHostUnreachable(new Error('Could not reach headrushprime.local: getaddrinfo ENOTFOUND')), true);
+  assert.equal(isPrimeHostUnreachable(new Error('Prime requires on-pedal approval')), false);
+  assert.equal(isPrimeHostUnreachable(new Error('Prime Remote returned HTTP 403')), false);
 });
 
 test('full-size Prime identifiers accept the firmware suffix without matching other models', () => {

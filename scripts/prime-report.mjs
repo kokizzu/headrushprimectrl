@@ -1,7 +1,8 @@
 import { lookup } from 'node:dns/promises';
-import { detectEffectSwitchTargets, normalizeHost, PITCH_SCENE_SWITCHES, PrimeRemoteClient } from '../web/prime-api.mjs';
+import { detectEffectSwitchTargets, isPrimeHostUnreachable, normalizeHost, PITCH_SCENE_SWITCHES, primeHostCandidates, PrimeRemoteClient } from '../web/prime-api.mjs';
 
-const rawHost = process.argv[2] || process.env.PRIME_HOST || 'headrushprime.local';
+const explicitHost = process.argv[2] || process.env.PRIME_HOST;
+const rawHost = explicitHost || 'headrushprime.local';
 let host;
 try {
   host = normalizeHost(rawHost);
@@ -10,8 +11,10 @@ try {
   process.exit(2);
 }
 
-const client = new PrimeRemoteClient(host);
-const metadataKeys = new Set(['SceneActive1', 'SceneState1', 'Module4', 'Operation4', 'ModeNew4']);
+const metadataKeys = new Set([
+  'SceneActive1', 'SceneState1', 'Module4', 'Operation4', 'ModeNew4',
+  'MacroColour1', 'State2MacroColour1',
+]);
 
 function findMetadata(value, path = '', output = {}) {
   if (!value || typeof value !== 'object') return output;
@@ -24,9 +27,27 @@ function findMetadata(value, path = '', output = {}) {
 }
 
 try {
-  const addresses = await lookup(host, { all: true, verbatim: true });
+  const candidates = explicitHost ? [host] : primeHostCandidates(host, process.env.PRIME_FALLBACK_HOST);
+  let client;
+  let connection;
+  let addresses;
+  let lastError;
+  for (const candidate of candidates) {
+    try {
+      addresses = await lookup(candidate, { all: true, verbatim: true });
+      client = new PrimeRemoteClient(candidate);
+      connection = await client.connect();
+      host = candidate;
+      break;
+    } catch (error) {
+      lastError = error;
+      const canFallback = candidate !== candidates.at(-1) && (error.code === 'ENOTFOUND' || isPrimeHostUnreachable(error));
+      if (!canFallback) throw error;
+      console.log(`Prime host ${candidate} was unreachable; trying ${candidates[candidates.indexOf(candidate) + 1]}`);
+    }
+  }
+  if (!client || !connection) throw lastError || new Error('Prime connection failed');
   console.log(`Resolved Prime host: ${addresses.map(({ address }) => address).join(', ') || 'no addresses'}`);
-  const connection = await client.connect();
   console.log(`Connected: ${connection.deviceName}`);
   console.log(`Firmware: ${connection.firmware || 'not reported'}`);
   console.log(`Active rig: ${connection.rigName} (${connection.rigId})`);

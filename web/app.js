@@ -1,4 +1,4 @@
-import { NOTE_NAMES, PITCH_PAD_NOTES, normalizeHost, recallTarget } from '/prime-api.mjs';
+import { isPrimeHostUnreachable, NOTE_NAMES, PITCH_PAD_NOTES, normalizeHost, primeHostCandidates, recallTarget } from '/prime-api.mjs';
 
 const STORAGE_KEY = 'headrush-prime-controller-web-v1';
 const demoEffects = [
@@ -199,11 +199,25 @@ async function api(path, body) {
 
 async function connectPrime({ automatic = false } = {}) {
   try {
-    state.host = normalizeHost(el('prime-host').value);
+    const requestedHost = normalizeHost(el('prime-host').value);
     state.demoMode = false;
     setNotice(automatic ? 'Trying to connect to Prime over Wi-Fi…' : 'Connecting to Prime and reading the active rig…');
     render();
-    primeConnection = await api('/api/prime/connect', { host: state.host });
+    const candidates = primeHostCandidates(requestedHost);
+    let connectedHost = null;
+    let connectionError = null;
+    for (const candidate of candidates) {
+      try {
+        primeConnection = await api('/api/prime/connect', { host: candidate });
+        connectedHost = candidate;
+        break;
+      } catch (error) {
+        connectionError = error;
+        if (candidate === candidates.at(-1) || !isPrimeHostUnreachable(error)) throw error;
+      }
+    }
+    if (!primeConnection || !connectedHost) throw connectionError || new Error('Prime connection failed');
+    state.host = connectedHost;
     const [effectsResult, scenesResult] = await Promise.allSettled([
       api('/api/prime/effects', { host: state.host }),
       api('/api/prime/scenes', { host: state.host }),
@@ -214,7 +228,8 @@ async function connectPrime({ automatic = false } = {}) {
       effectsResult.status === 'rejected' ? `effects: ${effectsResult.reason.message}` : '',
       scenesResult.status === 'rejected' ? `switches: ${scenesResult.reason.message}` : '',
     ].filter(Boolean);
-    setNotice(`Connected to ${primeConnection.deviceName}; active rig: ${primeConnection.rigName}.${unread.length ? ` Could not read ${unread.join('; ')}.` : ''}`, unread.length ? 'error' : 'success');
+    const fallbackNotice = connectedHost === requestedHost ? '' : ` ${requestedHost} did not resolve; using ${connectedHost}.`;
+    setNotice(`Connected to ${primeConnection.deviceName}; active rig: ${primeConnection.rigName}.${fallbackNotice}${unread.length ? ` Could not read ${unread.join('; ')}.` : ''}`, unread.length ? 'error' : 'success');
     render();
   } catch (error) {
     primeConnection = null;
