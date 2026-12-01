@@ -225,7 +225,10 @@ select { accent-color: var(--accent); }
 .footswitch-number { grid-row: 1 / 3; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: #111a22; color: #a8bac6; font-size: 10px; font-weight: 850; }
 .footswitch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 750; }
 .footswitch-action { color: #95a7b3; font-size: 9px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
-.footswitch-button.effect-switch .footswitch-action { color: #9fdfc2; }
+.footswitch-button.effect-target-on .footswitch-action { color: #82e5a9; }
+.footswitch-button.effect-target-off .footswitch-action { color: #ff9b93; }
+.footswitch-button.effect-target-on { border-color: #3d7e70; }
+.footswitch-button.effect-target-off { border-color: #875351; }
 
 .maintenance-panel { padding: 0 14px; }
 .maintenance-panel summary { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; cursor: pointer; list-style: none; }

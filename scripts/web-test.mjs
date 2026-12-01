@@ -63,12 +63,20 @@ try {
   assert.doesNotMatch(app, /requestMIDIAccess|midiOutput/);
   assert.match(app, /connectPrime\(\{ automatic: true \}\)/);
   assert.match(app, /api\('\/api\/prime\/effects\/set'/);
+  assert.match(app, /data-effect-state="\$\{targetState\}"/);
+  assert.match(app, /pressFootswitch\(Number\(button\.dataset\.footSwitch\), button\.dataset\.effectState\)/);
+  assert.match(app, /setEffectFromBrowser\(effect\.number, displayedEffectTarget/);
   assert.match(app, /api\('\/api\/prime\/scene\/activate'/);
   assert.match(app, /api\('\/api\/prime\/footswitch\/press'/);
   assert.match(html, /id="footswitch-grid"/);
   assert.match(html, /id="delete-backup"/);
   assert.doesNotMatch(html, /id="prepare-restore"|id="midi-output"|Connect MIDI/);
-  console.log('Browser app auto-connect, direct Wi-Fi controls, restore preview UI, and local API bridge passed.');
+  const stylesheet = await fetch(`http://127.0.0.1:${port}/app.css`);
+  assert.equal(stylesheet.status, 200);
+  const css = await stylesheet.text();
+  assert.match(css, /effect-target-on \.footswitch-action \{ color: #[0-9a-f]{6};/i);
+  assert.match(css, /effect-target-off \.footswitch-action \{ color: #[0-9a-f]{6};/i);
+  console.log('Browser auto-connect, explicit effect targets, ON/OFF action colors, direct Wi-Fi controls, and local API bridge passed.');
 } finally {
   server.kill('SIGTERM');
   await new Promise((resolve) => server.once('exit', resolve));

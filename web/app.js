@@ -1,4 +1,4 @@
-import { isPrimeHostUnreachable, NOTE_NAMES, PITCH_PAD_NOTES, normalizeHost, primeHostCandidates, recallTarget } from '/prime-api.mjs';
+import { effectActionFor, isPrimeHostUnreachable, NOTE_NAMES, PITCH_PAD_NOTES, normalizeHost, primeHostCandidates, recallTarget } from '/prime-api.mjs';
 
 const STORAGE_KEY = 'headrush-prime-controller-web-v1';
 const demoEffects = [
@@ -178,9 +178,13 @@ function renderFootswitches() {
     const moduleName = isDemo ? demoNames[number] : (isScene ? configuration?.userLabel || configuration?.module : configuration?.module) || 'Unassigned';
     const effect = effectsSnapshot?.slots?.find((slot) => slot.name?.toLowerCase() === moduleName.toLowerCase());
     const isToggle = isDemo ? !isScene : configuration?.mode === 0;
-    const canControl = isDemo || (isScene && !busyFootswitches.has(number)) || (isToggle && effect && ['ON', 'OFF'].includes(effect.state) && effect.evidence === 'CONFIRMED' && !busyFootswitches.has(number));
-    const action = busyFootswitches.has(number) ? 'Checking…' : isDemo ? (isScene ? 'Press scene' : 'Toggle effect') : isScene ? 'Press scene' : isToggle && effect ? (effect.state === 'ON' ? 'Turn off' : 'Turn on') : (configuration?.mode === 1 ? 'Hold mode' : 'Unavailable');
-    return `<button class="footswitch-button ${isScene ? 'scene-switch' : 'effect-switch'}" data-foot-switch="${number}" ${canControl ? '' : 'disabled'} aria-label="${isDemo ? 'Demo ' : ''}press footswitch ${number}, ${escapeHtml(moduleName)}">
+    const effectAction = isToggle && effect?.evidence === 'CONFIRMED' ? effectActionFor(effect.state) : null;
+    const canControl = isDemo || (isScene && !busyFootswitches.has(number)) || (isToggle && effectAction && !busyFootswitches.has(number));
+    const action = busyFootswitches.has(number) ? 'Checking…' : isDemo ? (isScene ? 'Press scene' : 'Toggle effect') : isScene ? 'Press scene' : effectAction?.label || (configuration?.mode === 1 ? 'Hold mode' : 'Unavailable');
+    const targetClass = effectAction ? ` effect-target-${effectAction.tone}` : '';
+    const targetState = effectAction?.desiredState || '';
+    const effectHint = effectAction ? `, press to turn ${effectAction.desiredState.toLowerCase()}` : '';
+    return `<button class="footswitch-button ${isScene ? 'scene-switch' : 'effect-switch'}${targetClass}" data-foot-switch="${number}" data-effect-state="${targetState}" ${canControl ? '' : 'disabled'} aria-label="${isDemo ? 'Demo ' : ''}press footswitch ${number}, ${escapeHtml(moduleName)}${effectHint}">
       <span class="footswitch-number">${number}</span><span class="footswitch-name">${escapeHtml(moduleName)}</span><span class="footswitch-action">${escapeHtml(action)}</span>
     </button>`;
   }).join('');
@@ -486,7 +490,8 @@ async function setEffectFromBrowser(slotNumber, desiredState, { footswitchNumber
     effectsSnapshot = result.snapshot;
     primeConnection = result.snapshot;
     const stateName = desiredState === 'ON' ? 'on' : 'bypassed';
-    setNotice(`${result.slot.name} is ${stateName} · Prime readback confirmed it.`, 'success');
+    const stateVerb = result.changed === false ? 'was already' : 'is now';
+    setNotice(`${result.slot.name} ${stateVerb} ${stateName} · Prime readback confirmed it.`, 'success');
   } catch (error) {
     try { effectsSnapshot = await api('/api/prime/effects', { host: state.host }); } catch { /* Keep the last known state visible. */ }
     setNotice(error.message, 'error');
@@ -497,7 +502,7 @@ async function setEffectFromBrowser(slotNumber, desiredState, { footswitchNumber
   }
 }
 
-async function pressFootswitch(number) {
+async function pressFootswitch(number, displayedEffectTarget = null) {
   if (state.demoMode) return setNotice(`DEMO · footswitch ${number} would be pressed. No pedal command was sent.`);
   const configuration = scenesSnapshot?.switches?.[number];
   if (!configuration || !primeConnection) return setNotice('Connect and sync the Prime switches before pressing a switch.', 'error');
@@ -507,7 +512,10 @@ async function pressFootswitch(number) {
     if (!effect || effect.evidence !== 'CONFIRMED' || !['ON', 'OFF'].includes(effect.state)) {
       return setNotice(`Switch ${number} is assigned to ${configuration.module || 'an effect'}, but its current effect state is not confirmed.`, 'error');
     }
-    return setEffectFromBrowser(effect.number, effect.state === 'ON' ? 'OFF' : 'ON', { footswitchNumber: number });
+    if (!['ON', 'OFF'].includes(displayedEffectTarget)) {
+      return setNotice(`Switch ${number} has no confirmed ON/OFF action. Sync effects before changing it.`, 'error');
+    }
+    return setEffectFromBrowser(effect.number, displayedEffectTarget, { footswitchNumber: number });
   }
 
   busyFootswitches.add(number);
@@ -653,7 +661,7 @@ el('effect-slots').addEventListener('click', (event) => {
 });
 el('footswitch-grid').addEventListener('click', (event) => {
   const button = event.target.closest('[data-foot-switch]');
-  if (button) void pressFootswitch(Number(button.dataset.footSwitch));
+  if (button) void pressFootswitch(Number(button.dataset.footSwitch), button.dataset.effectState);
 });
 el('prepare-overwrite').addEventListener('click', () => void prepareOverwrite());
 el('backup-select').addEventListener('change', () => void prepareRestore());

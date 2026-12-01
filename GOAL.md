@@ -17,6 +17,7 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Verify Android backup preview and delete confirmation. The selected backup was kept; restore was canceled because the saved snapshot could not be proven identical to the live assignments.
 - [x] Re-run the Android unit suite and web suite after the final spacing change; Android build/install and the live tablet flow passed. The web suite passed 20/20.
 - [x] Fix mixed dimmed scene colors by resetting all six pitch switches to remembered side A during overwrite and verifying that state in readback; add Android and browser regression coverage.
+- [x] Fix stale browser effect-switch actions: honor the displayed ON/OFF target, rely on Prime readback when hardware already reached that state, and color Turn on green / Turn off coral.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 
@@ -63,6 +64,7 @@ Make the reset a real rig operation. Verify on the full-size Prime which command
 - Build a debug APK. Test song CRUD and persistence, one/two/three-root songs, repeated roots, all twelve G-reference mappings, and recomputation when the playing root changes (A as reference → D♯ is +6).
 - With a recording MIDI transport, demonstrate D♯ song selection, D from the same scene, G neutral, a later modulation, repeated selection, rapid taps, mid-sequence disconnect and an external footswitch press. Include both a reset-clears-state fixture and a reset-retains-state fixture. No stale or unacknowledged state may be presented as confirmed.
 - Test fourteen-slot sync with empty and unread slots, one toggle per tap with confirmed readback, backup failure preventing writes, safe partial-write resume and restoration. Verify pitch on 1, 2, 3, 5, 6, 7; Acoust Sim latch on 4; and first distortion latch on 8. Confirm the design fits a tablet and remains usable at a smaller landscape size.
+- Toggle Acoust Sim or D1 Dist directly on the Prime, then press the browser action shown from its previous read. The requested label target must be honored, readback must confirm the resulting effect state, and the next action label and color must match that state.
 - Start the PC browser companion locally; it automatically tries to connect on startup. Connect it to a same-Wi-Fi full-size Prime, read all fourteen effect slots and all eight switches, and verify scene recall, footswitch press, and effect state changes by readback. The browser needs no MIDI port. Keep scene writes behind a durable backup, review, and confirmation sequence.
 - Deliver source, reproducible build instructions, APK location, connection setup and a short verification matrix distinguishing simulator results from tests actually performed on a full-size Prime. Make demo mode explicit when no device is attached.
 

@@ -8,6 +8,7 @@ import {
   buildOverwrite,
   changedSceneSwitches,
   detectEffectSwitchTargets,
+  effectActionFor,
   equalSceneSnapshot,
   isPrimeHostUnreachable,
   isFullSizePrimeName,
@@ -324,6 +325,22 @@ test('browser direct effect control sets a requested state and confirms it by re
   assert.equal(result.slot.name, 'Acoust Sim');
   assert.equal(result.slot.state, 'ON');
   assert.equal(result.changed, true);
+});
+
+test('footswitch action labels name the state they will set', () => {
+  assert.deepEqual(effectActionFor('ON'), { desiredState: 'OFF', label: 'Turn off', tone: 'off' });
+  assert.deepEqual(effectActionFor('OFF'), { desiredState: 'ON', label: 'Turn on', tone: 'on' });
+  assert.equal(effectActionFor('UNKNOWN'), null);
+});
+
+test('explicit footswitch target stays put when hardware already reached that state', async () => {
+  const mock = mockPrime();
+  const connection = await mock.client.connect();
+  const result = await mock.client.setEffectState(5, 'OFF', connection.rigId);
+
+  assert.equal(result.slot.state, 'OFF');
+  assert.equal(result.changed, false);
+  assert.equal(mock.calls.some((call) => call.method === 'PUT' && call.endpoint === '/object-properties/Evil/Engine/Patch/Acoust_Sim'), false);
 });
 
 test('browser scene recall activates the target switch and confirms the requested side', async () => {

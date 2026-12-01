@@ -573,6 +573,12 @@ function readEffectState(properties) {
   return { state: control.bypass ? (value ? 'OFF' : 'ON') : (value ? 'ON' : 'OFF'), evidence: 'CONFIRMED' };
 }
 
+export function effectActionFor(state) {
+  if (state === 'ON') return { desiredState: 'OFF', label: 'Turn off', tone: 'off' };
+  if (state === 'OFF') return { desiredState: 'ON', label: 'Turn on', tone: 'on' };
+  return null;
+}
+
 function normalizeBlockName(value) {
   return String(value ?? '').replaceAll('_', ' ').trim().replace(/\s+/g, ' ');
 }
