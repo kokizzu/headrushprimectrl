@@ -19,7 +19,7 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Fix mixed dimmed scene colors by resetting all six pitch switches to remembered side A during overwrite and verifying that state in readback; add Android and browser regression coverage.
 - [x] Fix stale browser effect-switch actions: honor the displayed ON/OFF target, rely on Prime readback when hardware already reached that state, and color Turn on green / Turn off coral.
 - [x] Keep unapplied restore previews available for reuse without listing them as recovery work; hide their counts and summarize long mismatch JSON while retaining full details.
-- [x] Keep Android's brighter blue-gray and mint palette while matching the browser's left-aligned slot/name/state order; all three effect-tile lines fit and remain readable.
+- [x] Lighten Android's blue-gray surfaces and secondary text; align pitch-pad notes left with offset/switch labels on a lower row, and enlarge/center effect-tile text vertically while keeping slot/name/state left-aligned.
 - [x] After deleting a restore backup, immediately preview the next newest backup for that rig or report that none remains; cover fallback selection with a regression test.
 - [x] Recalculate browser backup-delete eligibility whenever the dropdown selection changes; show why backups needed for partial recovery stay protected.
 - [x] Reduce post-idle Prime Remote timeouts in both clients; allow ten seconds per request and retry a failed read once without replaying writes.
