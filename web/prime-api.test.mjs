@@ -187,8 +187,15 @@ test('compressed SQLite backup and operation state reopen exactly', () => {
     assert.equal(duplicate.id, backup.id);
     assert.equal(duplicate.reused, true);
     assert.deepEqual(store.getBackup(backup.id).snapshot, before);
+    const restorePreviewId = store.createOperation({ backupId: backup.id, kind: 'restore', rigId: before.rigId, firmware: before.firmware, before, after: before });
+    assert.equal(store.listPendingOperations().some((operation) => operation.id === restorePreviewId), true);
+    assert.equal(store.listBackups()[0].operationCount, 0);
     const operationId = store.createOperation({ backupId: backup.id, kind: 'overwrite', rigId: before.rigId, firmware: before.firmware, before, after });
+    assert.equal(store.listPendingOperations().some((operation) => operation.id === operationId), true);
     store.updateOperation(operationId, { status: 'applying', progress: [1, 2], verified: [1, 2] });
+    const pendingIds = store.listPendingOperations().map((operation) => operation.id);
+    assert.equal(pendingIds.includes(operationId), true);
+    assert.equal(pendingIds.includes(restorePreviewId), true);
     store.close();
 
     const reopened = new BackupStore(filename);

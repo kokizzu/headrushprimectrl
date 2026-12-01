@@ -127,11 +127,11 @@ private suspend fun connectPrimeRemote(host: String): PrimeRemoteSession {
     )
 }
 
-private val Ink = Color(0xFF101318)
-private val Panel = Color(0xFF1A2028)
-private val PanelRaised = Color(0xFF242C36)
-private val Accent = Color(0xFF50C8B2)
-private val SoftText = Color(0xFFB6C1CD)
+private val Ink = Color(0xFF17232D)
+private val Panel = Color(0xFF202D38)
+private val PanelRaised = Color(0xFF2B3A46)
+private val Accent = Color(0xFF6DE0C4)
+private val SoftText = Color(0xFFB3C0CA)
 private val CompactButtonPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
 
 @Composable
@@ -157,12 +157,12 @@ private fun Button(
 private fun PrimeControllerApp(context: Context) {
     MaterialTheme(colorScheme = darkColorScheme(
         primary = Accent,
-        secondary = Color(0xFF7DA9E5),
+        secondary = Color(0xFF8AB8FF),
         background = Ink,
         surface = Panel,
-        onPrimary = Ink,
-        onBackground = Color(0xFFF4F7FA),
-        onSurface = Color(0xFFF4F7FA),
+        onPrimary = Color(0xFF0E2422),
+        onBackground = Color(0xFFF4F7F9),
+        onSurface = Color(0xFFF4F7F9),
     )) {
         val store = remember { PerformanceStore(context) }
         val sceneBackups = remember { SceneBackupFileStore(context) }
@@ -256,7 +256,7 @@ private fun PrimeControllerApp(context: Context) {
                         onEdit = { activeSetlist?.let { setlistEditor = it } },
                         onDelete = { if (activeSetlist != null) deleteSetlistOpen = true },
                     )
-                    HorizontalDivider(color = Color(0xFF39434F))
+                    HorizontalDivider(color = Color(0xFF3D4D5A))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("SONGS", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         SmallButton("+ Add", enabled = activeSetlist != null) { newSongOpen = true }
@@ -319,12 +319,17 @@ private fun PrimeControllerApp(context: Context) {
                                     val target = recallTarget(note, state.preferences.playingRoot)
                                     Button(
                                         onClick = { performanceTap(note) },
-                                        modifier = Modifier.weight(1f).height(44.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = if (selectedSong?.roots?.contains(note) == true) Color(0xFF315B58) else PanelRaised),
+                                        modifier = Modifier.weight(1f).height(48.dp),
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (selectedSong?.roots?.contains(note) == true) Color(0xFF3C6B62) else PanelRaised,
+                                            contentColor = Color(0xFFF4F7F9),
+                                        ),
                                     ) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(note.label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                            Text("${if (target.offset > 0) "+" else ""}${target.offset} · switch ${target.switchNumber}${target.side.label}", color = SoftText, fontSize = 11.sp)
+                                            Text(note.label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                            Text("${if (target.offset > 0) "+" else ""}${target.offset}", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            Text("switch ${target.switchNumber}${target.side.label}", color = SoftText, fontSize = 8.sp)
                                         }
                                     }
                                 }
@@ -332,7 +337,7 @@ private fun PrimeControllerApp(context: Context) {
                         }
                     }
 
-                    HorizontalDivider(color = Color(0xFF39434F))
+                    HorizontalDivider(color = Color(0xFF3D4D5A))
                     Text("EFFECTS 1–14  ·  ${effects.rigName ?: if (demoMode) "Demo rig" else "not synced"}", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     effects.slots.chunked(7).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -726,20 +731,35 @@ private fun EffectButton(slot: EffectSlot, modifier: Modifier = Modifier, onClic
         SlotEvidence.LAST_KNOWN -> "LAST KNOWN"
         SlotEvidence.UNKNOWN -> "UNREAD"
     }
+    val stateColor = when (slot.state) {
+        SlotState.ON -> Accent
+        SlotState.OFF -> Color(0xFFF0C36B)
+        SlotState.EMPTY, SlotState.UNKNOWN -> SoftText
+    }
     Button(
         onClick = onClick,
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(52.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp),
         enabled = slot.state != SlotState.EMPTY,
         colors = ButtonDefaults.buttonColors(containerColor = when (slot.state) {
             SlotState.ON -> Color(0xFF315B58)
             SlotState.OFF -> PanelRaised
             SlotState.EMPTY -> Color(0xFF20242A)
             SlotState.UNKNOWN -> Color(0xFF30343A)
-        }),
+        },
+            contentColor = Color(0xFFF4F7F9),
+            disabledContainerColor = Color(0xFF35434E),
+            disabledContentColor = Color(0xFFF4F7F9),
+        ),
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${slot.number} ${slot.name ?: "Unread slot"}", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("$stateText · $evidence", fontSize = 9.sp, color = SoftText, maxLines = 1)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+            horizontalAlignment = Alignment.Start,
+        ) {
+            Text("SLOT ${slot.number.toString().padStart(2, '0')}", fontSize = 8.sp, lineHeight = 9.sp, color = SoftText, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(slot.name ?: "Unread slot", fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$stateText · $evidence", fontSize = 8.sp, lineHeight = 9.sp, color = stateColor, maxLines = 1)
         }
     }
 }

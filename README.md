@@ -39,7 +39,11 @@ Target pads are chromatic D through C♯ and recompute their offsets from the ed
 
 The effect screen keeps unread, confirmed empty, last-known, and confirmed states visibly distinct. A live state change is allowed only for a populated slot with confirmed state. It requests an explicit on/off state through the Prime API and updates the screen only after readback confirms it. The browser latch buttons name the action they will take: green **Turn on** or coral **Turn off**. A stale label can never invert the requested target; if the Prime already reached that state from a physical stomp, its readback confirms the no-op and refreshes the next action.
 
+Android uses a brighter blue-gray and mint palette than the browser. Pitch pads separate note, offset, and switch labels. Effect tiles align slot number, effect name, and confirmed state from the left; all three lines fit and remain readable.
+
 `SceneOverwriteService` requires a durable backup that can be reopened before any scene write, rechecks the preview and rig identity, and verifies all changed switches, including the remembered A/B side. Pitch overwrites normalize the six pitch pairs to side A so their dimmed indicators start consistently; restore returns the remembered sides from the backup. Identical snapshots reuse a prior backup. Restore is limited to the matching rig and firmware and has its own preview. The local backup includes the eight switch configurations, both states, all fourteen slot references and modes, labels, and scene MIDI-Out preset names. The actual named MIDI-Out preset contents are left unchanged on the pedal.
+
+Unapplied restore previews remain reusable for deduplication, but are not shown in the recovery attention list or backup operation count. Only operations that started applying, stopped partially, or were interrupted need attention. Long readback mismatches are summarized inline while the full error remains available from the row's title and saved operation.
 
 ## Verification limits
 

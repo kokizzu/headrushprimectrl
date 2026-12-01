@@ -118,7 +118,7 @@ export class BackupStore {
 
   listBackups(limit = 50) {
     return this.db.prepare(`SELECT b.id, b.created_at, b.rig_id, b.rig_name, b.firmware, b.snapshot_hash,
-        COUNT(o.id) AS operation_count,
+        SUM(CASE WHEN o.status <> 'prepared' THEN 1 ELSE 0 END) AS operation_count,
         SUM(CASE WHEN o.status IN ('applying', 'interrupted', 'partial') THEN 1 ELSE 0 END) AS active_operation_count
       FROM backups b LEFT JOIN operations o ON o.backup_id = b.id
       GROUP BY b.id ORDER BY b.created_at DESC LIMIT ?`).all(limit).map((row) => ({

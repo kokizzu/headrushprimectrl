@@ -335,6 +335,15 @@ function renderPreview(element, preview, kind) {
   element.hidden = false;
 }
 
+function summarizeOperationError(error) {
+  const message = String(error ?? '');
+  const detailsAt = message.search(/\s+expected\s+\{/i);
+  const summary = detailsAt >= 0
+    ? `${message.slice(0, detailsAt)} · full readback details are retained`
+    : message;
+  return summary.length > 240 ? `${summary.slice(0, 237)}…` : summary;
+}
+
 async function refreshBackups() {
   try {
     const result = await api('/api/backups');
@@ -342,16 +351,17 @@ async function refreshBackups() {
     const select = el('backup-select');
     const previousSelection = select.value;
     select.innerHTML = backupRows.length
-      ? backupRows.map((backup) => `<option value="${escapeHtml(backup.id)}">${escapeHtml(backup.createdAt.slice(0, 16).replace('T', ' '))} · ${escapeHtml(backup.rigName)} · ${escapeHtml(backup.firmware)}${backup.operationCount ? ` · ${backup.operationCount} operation${backup.operationCount === 1 ? '' : 's'}` : ''}</option>`).join('')
+      ? backupRows.map((backup) => `<option value="${escapeHtml(backup.id)}">${escapeHtml(backup.createdAt.slice(0, 16).replace('T', ' '))} · ${escapeHtml(backup.rigName)} · ${escapeHtml(backup.firmware)}</option>`).join('')
       : '<option value="">No backups yet</option>';
     select.value = backupRows.some((backup) => backup.id === previousSelection) ? previousSelection : (backupRows[0]?.id ?? '');
     const selected = backupRows.find((backup) => backup.id === select.value);
     el('delete-backup').disabled = !selected?.canDelete;
     el('delete-backup').title = selected && !selected.canDelete ? 'A partial or interrupted operation still needs this recovery backup' : '';
+    const attention = result.pending.filter((item) => item.status !== 'prepared' || item.progress.length > 0);
     const pending = el('pending-operations');
-    pending.hidden = !result.pending.length;
-    pending.innerHTML = result.pending.length
-      ? `<strong>Reviewed operations needing attention</strong>${result.pending.map((item) => `<div class="pending-operation"><span>${escapeHtml(item.kind)} · ${escapeHtml(item.status)} · verified switches ${escapeHtml(item.progress.join(', ') || 'none')}${item.error ? ` · ${escapeHtml(item.error)}` : ''}</span><button class="small-button" data-resume-operation="${escapeHtml(item.id)}">Resume safely</button></div>`).join('')}<p>Resume rechecks every switch first. It writes only switches still matching the saved before-state; unknown states stop and keep the backup.</p>`
+    pending.hidden = !attention.length;
+    pending.innerHTML = attention.length
+      ? `<strong>Reviewed operations needing attention</strong>${attention.map((item) => `<div class="pending-operation"><span${item.error ? ` title="${escapeHtml(item.error)}"` : ''}>${escapeHtml(item.kind)} · ${escapeHtml(item.status)} · verified switches ${escapeHtml(item.progress.join(', ') || 'none')}${item.error ? ` · ${escapeHtml(summarizeOperationError(item.error))}` : ''}</span><button class="small-button" data-resume-operation="${escapeHtml(item.id)}">Resume safely</button></div>`).join('')}<p>Resume rechecks every switch first. It writes only switches still matching the saved before-state; unknown states stop and keep the backup.</p>`
       : '';
     if (select.value && previousSelection !== select.value) await prepareRestore();
     if (!select.value) {

@@ -66,6 +66,9 @@ try {
   assert.match(app, /data-effect-state="\$\{targetState\}"/);
   assert.match(app, /pressFootswitch\(Number\(button\.dataset\.footSwitch\), button\.dataset\.effectState\)/);
   assert.match(app, /setEffectFromBrowser\(effect\.number, displayedEffectTarget/);
+  assert.match(app, /result\.pending\.filter\(\(item\) => item\.status !== 'prepared' \|\| item\.progress\.length > 0\)/);
+  assert.match(app, /function summarizeOperationError/);
+  assert.doesNotMatch(app, /\$\{backup\.operationCount \? /);
   assert.match(app, /api\('\/api\/prime\/scene\/activate'/);
   assert.match(app, /api\('\/api\/prime\/footswitch\/press'/);
   assert.match(html, /id="footswitch-grid"/);
@@ -76,6 +79,7 @@ try {
   const css = await stylesheet.text();
   assert.match(css, /effect-target-on \.footswitch-action \{ color: #[0-9a-f]{6};/i);
   assert.match(css, /effect-target-off \.footswitch-action \{ color: #[0-9a-f]{6};/i);
+  assert.match(css, /\.pending-operation > span \{ min-width: 0;/);
   console.log('Browser auto-connect, explicit effect targets, ON/OFF action colors, direct Wi-Fi controls, and local API bridge passed.');
 } finally {
   server.kill('SIGTERM');

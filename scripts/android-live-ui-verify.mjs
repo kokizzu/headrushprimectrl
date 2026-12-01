@@ -251,8 +251,10 @@ if (syncedEffects.rigId !== connection.rigId || syncedEffects.slots?.length !== 
 const syncedUi = await dumpUi();
 const visibleEffectText = syncedUi.nodes.map((node) => node.text || node['content-desc'] || '').filter(Boolean);
 for (const slot of syncedEffects.slots) {
-  const expectedName = `${slot.number} ${slot.name ?? 'Unread slot'}`;
-  if (!visibleEffectText.includes(expectedName)) throw new Error(`Android effect sync did not display '${expectedName}'`);
+  const expectedSlot = `SLOT ${String(slot.number).padStart(2, '0')}`;
+  const expectedName = slot.name ?? 'Unread slot';
+  if (!visibleEffectText.some((label) => label.includes(expectedSlot))) throw new Error(`Android effect sync did not display '${expectedSlot}'`);
+  if (!visibleEffectText.some((label) => label.includes(expectedName))) throw new Error(`Android effect sync did not display '${expectedName}'`);
 }
 for (const evidence of ['ON · CONFIRMED', 'OFF · CONFIRMED', 'EMPTY · CONFIRMED']) {
   if (!visibleEffectText.some((label) => label.includes(evidence))) throw new Error(`Android effect sync did not display '${evidence}' state evidence`);
@@ -315,10 +317,10 @@ try {
   for (const target of effectsToVerify) {
     const before = originalStates.get(target.number);
     const desired = before === 'ON' ? 'OFF' : 'ON';
-    await tapText(`${target.number} ${target.name}`);
+    await tapText(target.name);
     await waitForSlot(target, connection.rigId, desired);
     toggles.push({ number: target.number, name: target.name, before, toggled: desired, confirmed: true });
-    await tapText(`${target.number} ${target.name}`);
+    await tapText(target.name);
     await waitForSlot(target, connection.rigId, before);
   }
 } catch (error) {
