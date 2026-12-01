@@ -71,6 +71,9 @@ try {
   assert.doesNotMatch(app, /\$\{backup\.operationCount \? /);
   assert.match(app, /function refreshDeleteBackupControl/);
   assert.match(app, /el\('backup-select'\)\.addEventListener\('change', \(\) => \{\s*refreshDeleteBackupControl\(\);\s*void prepareRestore\(\);\s*\}\)/);
+  assert.match(app, /const selectedTargetNote = state\.selectedTargetNote \?\? selectedSong\(\)\?\.roots\[state\.selectedRootIndex\]/);
+  assert.match(app, /state\.selectedTargetNote = note/);
+  assert.match(app, /rootSelect\.classList\.toggle\('has-selection'/);
   assert.match(app, /api\('\/api\/prime\/scene\/activate'/);
   assert.match(app, /api\('\/api\/prime\/footswitch\/press'/);
   assert.match(html, /id="footswitch-grid"/);
@@ -95,6 +98,9 @@ try {
   assert.match(css, /effect-target-off \.footswitch-action \{ color: #[0-9a-f]{6};/i);
   assert.match(css, /\.pending-operation > span \{ min-width: 0;/);
   assert.match(css, /\.delete-backup-note:not\(:empty\)/);
+  assert.match(css, /\.pitch-pad\.selected-target/);
+  assert.match(css, /\.pitch-pad\.playing-root/);
+  assert.match(css, /\.root-field select\.has-selection/);
   console.log('Browser auto-connect, explicit effect targets, ON/OFF action colors, direct Wi-Fi controls, and local API bridge passed.');
 } finally {
   server.kill('SIGTERM');

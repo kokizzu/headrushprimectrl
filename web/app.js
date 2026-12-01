@@ -22,6 +22,7 @@ const demoState = () => ({
   selectedSetlistId: 'demo-sunday-service',
   selectedSongId: 'demo-holy-holy',
   selectedRootIndex: 0,
+  selectedTargetNote: null,
   playingRoot: 'G',
   host: 'headrushprime.local',
   demoMode: false,
@@ -137,6 +138,7 @@ function renderRoots() {
   const rootSelect = el('playing-root');
   rootSelect.innerHTML = NOTE_NAMES.map((note) => `<option value="${note}">${displayNote(note)}</option>`).join('');
   rootSelect.value = state.playingRoot;
+  rootSelect.classList.toggle('has-selection', Boolean(state.playingRoot));
   const song = selectedSong();
   el('selected-song-roots').innerHTML = song
     ? `<span>RECALL ROOT</span>${song.roots.map((root, index) => `<button class="root-chip ${state.selectedRootIndex === index ? 'active' : ''}" data-selected-root="${index}">${index + 1} · ${displayNote(root)}</button>`).join('')}`
@@ -144,9 +146,14 @@ function renderRoots() {
 }
 
 function renderPitchPads() {
+  const selectedTargetNote = state.selectedTargetNote ?? selectedSong()?.roots[state.selectedRootIndex];
   el('pitch-pads').innerHTML = PITCH_PAD_NOTES.map((note) => {
     const target = recallTarget(note, state.playingRoot);
-    return `<button class="pitch-pad" data-note="${note}" aria-label="Recall ${displayNote(note)}, ${formatOffset(target.offset)} semitones, scene ${target.scene}${target.side}">
+    const selectedTarget = note === selectedTargetNote;
+    const playingRoot = note === state.playingRoot;
+    const classes = ['pitch-pad', selectedTarget ? 'selected-target' : '', playingRoot ? 'playing-root' : ''].filter(Boolean).join(' ');
+    const indicators = [selectedTarget ? 'selected target key' : '', playingRoot ? 'playing root' : ''].filter(Boolean).join(', ');
+    return `<button class="${classes}" data-note="${note}" aria-pressed="${selectedTarget}" aria-label="Recall ${displayNote(note)}${indicators ? `, ${indicators}` : ''}, ${formatOffset(target.offset)} semitones, scene ${target.scene}${target.side}">
       <span class="note">${displayNote(note)}</span>
       <span class="offset">${formatOffset(target.offset)}</span>
       <span class="scene">Switch ${target.switchNumber} · ${target.side}</span>
@@ -261,6 +268,9 @@ async function syncEffects() {
 }
 
 async function recall(note) {
+  state.selectedTargetNote = note;
+  save();
+  renderPitchPads();
   const target = recallTarget(note, state.playingRoot);
   if (state.demoMode) {
     setNotice(`DEMO · ${displayNote(note)} would recall switch ${target.switchNumber} state ${target.side} (${formatOffset(target.offset)} semitones). No pedal command was sent.`);
@@ -615,12 +625,19 @@ el('song-form').addEventListener('submit', (event) => {
     if (!setlist) throw new Error('Create a setlist first.');
     if (songEditId) {
       const song = setlist.songs.find((item) => item.id === songEditId);
-      if (song) Object.assign(song, { name, roots });
+      if (song) {
+        Object.assign(song, { name, roots });
+        if (song.id === state.selectedSongId) {
+          state.selectedRootIndex = Math.min(state.selectedRootIndex, roots.length - 1);
+          state.selectedTargetNote = roots[state.selectedRootIndex];
+        }
+      }
     } else {
       const song = { id: uuid(), name, roots };
       setlist.songs.push(song);
       state.selectedSongId = song.id;
       state.selectedRootIndex = 0;
+      state.selectedTargetNote = roots[0];
     }
     el('song-dialog').close();
     render();

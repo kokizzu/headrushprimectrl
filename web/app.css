@@ -180,6 +180,7 @@ select { accent-color: var(--accent); }
 .pitch-panel, .effects-panel { padding: 14px; min-width: 0; }
 .root-field { width: 145px; }
 .root-field select { min-height: 30px; }
+.root-field select.has-selection { border-color: #4b9b8b; background-color: #172c2d; color: #dffaf1; box-shadow: 0 0 0 1px rgba(109,224,196,.22); }
 .selected-roots { min-height: 28px; display: flex; align-items: center; gap: 6px; margin: 8px 0 5px; color: #8fa0ad; font-size: 10px; }
 .selected-roots:empty { display: none; }
 .selected-roots .root-chip { min-width: 34px; min-height: 25px; }
@@ -194,6 +195,11 @@ select { accent-color: var(--accent); }
   padding: 4px 6px;
 }
 .pitch-pad:hover { border-color: #63978a; background: #2a3b45; }
+.pitch-pad.playing-root { border-color: var(--accent); background: linear-gradient(165deg, rgba(109,224,196,.22), rgba(109,224,196,.1)); box-shadow: inset 0 0 0 1px rgba(109,224,196,.25); }
+.pitch-pad.playing-root .note { color: var(--accent); }
+.pitch-pad.selected-target { border-color: #b5e887; background: linear-gradient(165deg, rgba(181,232,135,.2), rgba(181,232,135,.09)); }
+.pitch-pad.selected-target .note { color: #d3f3aa; }
+.pitch-pad.selected-target.playing-root { box-shadow: inset 0 0 0 2px rgba(109,224,196,.62); }
 .pitch-pad .note { display: block; font-size: 18px; font-weight: 800; letter-spacing: -.04em; }
 .pitch-pad .offset { display: block; margin-top: 2px; color: var(--accent); font-size: 10px; font-weight: 750; }
 .pitch-pad .scene { display: block; margin-top: 1px; color: #8fa0ad; font-size: 8px; }
