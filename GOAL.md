@@ -2,6 +2,15 @@
 
 Build an installable, offline-first Android tablet controller for the full-size HeadRush Prime in [kokizzu/headrushprimectrl](https://github.com/kokizzu/headrushprimectrl), plus a PC browser companion for testing the same setlist, pitch, effect-sync, and scene-backup workflows. The tablet or PC is the controller. The Prime processes the guitar audio. Implement the app, produce a debug APK, and document how to run both clients with a real pedal. Use Kotlin, Jetpack Compose and Android's MIDI API for Android; use a local browser UI and loopback API bridge for PC use.
 
+## Resumed feedback progress
+
+- [x] Use the Prime's leftmost 2×3 switches in physical order 1/2/3/5/6/7 for the six adjacent pitch pairs; switch 1 starts at D/D♯ for playing root G.
+- [x] Assign switch 4 to Acoust Sim and switch 8 to the first distortion effect in chain order (D1 Dist on the connected rig), without changing either effect's current off state.
+- [x] Use green for pitch state A and lime for state B. The browser does not require Web MIDI and attempts its Prime Remote connection automatically; Android attempts Remote on startup and falls back from `headrushprime.local` to the Prime's currently verified private IP `192.168.1.202`.
+- [x] Review and restore all eight switch assignments, reuse identical backups, offer confirmed backup deletion, and safely resume an interrupted operation only after reading the live before/after state.
+- [x] Build and install the APK; web and Android unit suites pass. Apply and read back the requested layout on the full-size Prime, firmware 5.2.0.2a405ee.
+- [ ] Visually confirm the Android startup status after the itel is unlocked; the lock screen prevented observing the connection result. Exercise pitch recall, effect switching and restore from the Android UI on the pedal.
+
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 
 ## One performance screen
@@ -12,42 +21,42 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - Keep the selected setlist’s song list scrollable. Add, edit and delete its songs locally. Each song has a name and one to three ordered target roots. The edit sheet lets me add, change, remove and reorder roots, including a return such as G → A → G. Keep at least one root. Persist songs and preferences across restarts. Editing a song, launching the app or reconnecting a cable must send zero performance commands.
 - Tapping a song **immediately recalls its first root**. Show all its roots as large numbered buttons beside the song title. Tapping the second or third root recalls that modulation. The twelve manual pads recall a target without changing the saved song.
 - Lay out the twelve target pads in two rows of six, always chromatic from D through C♯. Display note, signed semitone offset and scene side. Put an editable **Playing root** control above the pads. Default to G. Changing it updates offsets and scene assignments displayed on the pads while preserving saved song keys. Represent target minus playing root in −5…+6 semitones, using +6 for the tritone. Send the new pitch on the next performance tap.
-- Under the pitch pads, show fourteen numbered effect buttons in two rows of seven. Display the rig's slot names and bypass states when available. Label confirmed, last-known and unknown states visibly. Distinguish an unread slot from a confirmed empty slot. A tap on a populated slot sends one toggle. Keep status legible without relying on color.
+- Under the pitch pads, show fourteen numbered effect buttons in two rows of seven. Display the rig's slot names and bypass states when available. Label confirmed, last-known and unknown states visibly. Distinguish an unread slot from a confirmed empty slot. A tap requests an explicit ON or OFF state through Prime Remote and updates the display only after readback confirms it. Keep status legible without relying on color.
 - Put **Sync effects 1–14**, **Overwrite scenes…** and **Restore backup** on this screen. Use sheets for editing, device settings and maintenance. Keep the performed song, pitch controls and effects visible together on a landscape tablet. Aim for 48 dp minimum touch targets. The mockup's songs, rig and slot names are fixtures. Show actual MIDI and editor availability in the live build.
 
 [View the expanded setlist dropdown](design/setlist-dropdown.png).
 
 ## Pitch recall
 
-Assign the following semitone pairs to the first six scene switches of the current rig. The labels below assume playing root G. Switches 7 and 8 are available for distortion and acoustic sim or the player's existing assignments.
+Assign the six semitone pairs to the left 2×3 physical switches. Switch 4 controls Acoust Sim and switch 8 controls the first distortion pedal in the active effect chain (currently D1 Dist). The labels below assume playing root G.
 
 | Switch | Scene CC | A · first activation from baseline | B · second activation from baseline |
 |---|---:|---|---|
 | 1 | 21 | D · −5 | D♯ · −4 |
 | 2 | 22 | E · −3 | F · −2 |
 | 3 | 23 | F♯ · −1 | G · 0 |
-| 4 | 24 | G♯ · +1 | A · +2 |
-| 5 | 25 | A♯ · +3 | B · +4 |
-| 6 | 26 | C · +5 | C♯ · +6 |
+| 5 | 25 | G♯ · +1 | A · +2 |
+| 6 | 26 | A♯ · +3 | B · +4 |
+| 7 | 27 | C · +5 | C♯ · +6 |
 
-**Required example:** With G as the playing root, tap a song starting in D♯. Establish neutral G (zero shift) on the pedal. From a verified baseline where Scene 1's next activation recalls A, send Scene 1 (CC 21) once for D (−5), then once more for D♯ (−4). The player taps once. Tapping a song in D uses the same reset and one activation. A song in G ends at the neutral step. Use the same recall procedure for a modulation or manual pad. An activation means one scene action. Physical footswitch emulation (CC 49–60) has a separate 127 press / 0 release protocol.
+**Required example:** With G as the playing root, tap a song starting in D♯. Establish neutral G (zero shift) on switch 3 state B. From a verified baseline where switch 1's next activation recalls A, send switch 1 (CC 21) once for D (−5), then once more for D♯ (−4). The player taps once. Tapping a song in D uses the same reset and one activation. A song in G ends at the neutral step. Use the same recall procedure for a modulation or manual pad. An activation means one scene action. Physical footswitch emulation (CC 49–60) has a separate 127 press / 0 release protocol.
 
 Make the reset a real rig operation. Verify on the full-size Prime which command or saved rig baseline establishes zero pitch and which side fires next, including Scene 3 itself. Neutral pitch alone does not establish the next side of another switch. Test revisiting Scene 1 after both A and B and after someone steps on the hardware. If the rig remembers A/B independently, use observed feedback to stop on the requested side or advance once more, with a bounded timeout. HeadRush scene MIDI Out can be assigned by switch state. Test distinct return messages over a bidirectional connection, or use verified editor readback. Show “Sent” when only delivery to the output port is known, and “Needs calibration” if a reliable recall sequence is unavailable. Avoid blind retries. Serialize recalls so a rapid song change cannot interleave two reset sequences or finish on an older target.
 
 ## Hardware, sync and backup
 
-1. Provide MIDI port and channel selection. Support an Android USB-MIDI peripheral connection to the Prime's USB-A host where the tablet offers MIDI mode. Also support Android USB host/OTG with a class-compliant MIDI interface into the Prime's five-pin MIDI In. For DIN feedback, connect Prime MIDI Out to the interface's MIDI In. Keep MIDI performance and Wi-Fi HeadRush Remote capability independent in the UI.
-2. Send CC 75–88 for block slots 1–14. **Sync** must read the active rig's slot order, names and bypass states using a verified full-size Prime read path. Never toggle blocks to infer their state. Preserve all fourteen positions, including gaps. Invalidate stale values after rig changes or disconnects. When live reads are unavailable, keep MIDI controls usable and label the limitation.
-3. **Overwrite** prepares both states on switches 1–6. Use supported, rig-appropriate pitch block presets and bypass settings for each semitone offset. Scope the scene changes to pitch so distortion, acoustic sim and other live effects retain their states. Show the current rig and a before/after preview. Read and save a durable, timestamped backup of the original assignments (including both states, preset references, labels and existing MIDI actions) and any other data the operation will change. Verify the backup can be reopened before enabling the write. Keep switches 7–8 and unrelated rig settings intact.
-4. On confirmation, verify rig identity and that the preview is still current. Apply, save and read back the changes. On interrupted write or disconnect, retain the original backup, show what was verified and provide **Restore backup** for the matching rig with its own preview and verification. A read-only or unsupported connection must show why writing is unavailable and offer the six-pair setup table for manual entry in HeadRush Remote. Standard MIDI has documented triggers. Use verified editor capabilities for rig reads and writes. Identify the full-size model and firmware used for any compatibility claim.
+1. Android supports MIDI port and channel selection, including USB-MIDI peripheral or class-compliant USB host/OTG interfaces. Keep MIDI performance and Wi-Fi HeadRush Remote capability independent. The PC browser uses the Prime Remote API over same-network Wi-Fi and does not require Web MIDI.
+2. **Sync** must read the active rig's slot order, names and bypass states using a verified full-size Prime read path. Never toggle blocks to infer their state. Preserve all fourteen positions, including gaps. Invalidate stale values after rig changes or disconnects. When live reads are unavailable, show that state is unknown and do not send an unverified effect change.
+3. **Overwrite** prepares both pitch states on switches 1, 2, 3, 5, 6 and 7. Use supported pitch block presets and bypass settings for each semitone offset, preserving unrelated blocks. Configure switch 4 as an Acoust Sim latch and switch 8 as a latch for the first distortion pedal found in the active chain. Use green for state A and lime for state B. Show the exact changed switch numbers and assignments before confirmation. Create a durable backup of all eight switch assignments and both scene states, deduplicating an identical rig snapshot. Verify it can be reopened before enabling writes.
+4. On confirmation, verify rig identity and that the preview is still current. Apply, save and read back every changed switch. Ignore only volatile editor-selected state when comparing scene assignments, and show the exact mismatched field on failure. On interrupted writes, retain the backup and allow a guarded resume only when each live switch matches the reviewed before or after state; otherwise stop and offer restore. Restore selection automatically refreshes the preview. Restore returns all changed switches to the chosen backup. Provide **Delete backup** with confirmation, while protecting backups required by an interrupted or partial recovery. A read-only or unsupported connection must show why writing is unavailable and offer the six-pair setup table for manual entry in HeadRush Remote.
 
 ## Acceptance
 
 - Create two setlists for the same date with different titles and give them different songs. Switch between them, edit the date and title, cancel a deletion, restart, then delete the selected setlist. Check song order, isolation, selection persistence and the empty state after deleting the last setlist. Record zero MIDI sends for all setlist operations and confirm tapping a song still recalls its first root.
 - Build a debug APK. Test song CRUD and persistence, one/two/three-root songs, repeated roots, all twelve G-reference mappings, and recomputation when the playing root changes (A as reference → D♯ is +6).
 - With a recording MIDI transport, demonstrate D♯ song selection, D from the same scene, G neutral, a later modulation, repeated selection, rapid taps, mid-sequence disconnect and an external footswitch press. Include both a reset-clears-state fixture and a reset-retains-state fixture. No stale or unacknowledged state may be presented as confirmed.
-- Test fourteen-slot sync with empty and unread slots, one toggle per tap, backup failure preventing writes, partial-write recovery and restoration of the original assignments for both sides. Verify switches 7–8 survive overwrite and restore. Confirm the design fits a tablet and remains usable at a smaller landscape size.
-- Start the PC browser companion locally, connect it to a same-Wi-Fi full-size Prime, read all fourteen effect slots and all eight scene switches, and keep scene writes behind the same durable backup, review, and confirmation sequence. Web MIDI availability is browser-dependent and must be stated in the UI.
+- Test fourteen-slot sync with empty and unread slots, one toggle per tap with confirmed readback, backup failure preventing writes, safe partial-write resume and restoration. Verify pitch on 1, 2, 3, 5, 6, 7; Acoust Sim latch on 4; and first distortion latch on 8. Confirm the design fits a tablet and remains usable at a smaller landscape size.
+- Start the PC browser companion locally; it automatically tries to connect on startup. Connect it to a same-Wi-Fi full-size Prime, read all fourteen effect slots and all eight switches, and verify scene recall, footswitch press, and effect state changes by readback. The browser needs no MIDI port. Keep scene writes behind a durable backup, review, and confirmation sequence.
 - Deliver source, reproducible build instructions, APK location, connection setup and a short verification matrix distinguishing simulator results from tests actually performed on a full-size Prime. Make demo mode explicit when no device is attached.
 
 ## References

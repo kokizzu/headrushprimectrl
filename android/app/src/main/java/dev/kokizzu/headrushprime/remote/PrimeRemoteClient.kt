@@ -3,6 +3,7 @@ package dev.kokizzu.headrushprime.remote
 import dev.kokizzu.headrushprime.domain.EffectSlot
 import dev.kokizzu.headrushprime.domain.EffectsSnapshot
 import dev.kokizzu.headrushprime.domain.FootswitchSceneConfig
+import dev.kokizzu.headrushprime.domain.PITCH_SCENE_SWITCHES
 import dev.kokizzu.headrushprime.domain.RigSceneSnapshot
 import dev.kokizzu.headrushprime.domain.SceneBlockAssignment
 import dev.kokizzu.headrushprime.domain.SceneBlockMode
@@ -14,6 +15,7 @@ import dev.kokizzu.headrushprime.domain.SceneStateReader
 import dev.kokizzu.headrushprime.domain.SlotEvidence
 import dev.kokizzu.headrushprime.domain.SlotState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -76,7 +78,7 @@ class PrimeRemoteClient(
             val connection = connect()
             val properties = api.properties("/Evil/Engine/FootSwitch")
             val switches = (1..8).associateWith { number ->
-                val required = number in 1..6
+                val required = number in PITCH_SCENE_SWITCHES
                 val mode = properties.intProperty("ModeNew$number", required) ?: 0
                 val numberOfStates = properties.intProperty("SceneNumberOfStates$number", required) ?: 1
                 require(numberOfStates in 1..2) { "Switch $number reported unsupported scene state count $numberOfStates" }
@@ -99,7 +101,7 @@ class PrimeRemoteClient(
     }
 
     override suspend fun writeScene(scene: Int, configuration: FootswitchSceneConfig): Boolean = withContext(Dispatchers.IO) {
-        if (scene !in 1..6) return@withContext false
+        if (scene !in 1..8) return@withContext false
         val rigId = currentRigId() ?: return@withContext false
         runCatching {
             val path = "/Evil/Engine/FootSwitch"
@@ -113,8 +115,12 @@ class PrimeRemoteClient(
                 put("ModeNew$scene", configuration.mode)
                 put("UserFootSwitchText$scene", configuration.userLabel)
                 put("SceneNumberOfStates$scene", configuration.numberOfStates)
-                writeState(scene, "", configuration.a)
-                writeState(scene, "State2", configuration.b)
+                put("Module$scene", configuration.module)
+                put("Operation$scene", configuration.operation)
+                if (configuration.mode == 2) {
+                    writeState(scene, "", configuration.a)
+                    if (configuration.numberOfStates == 2) writeState(scene, "State2", configuration.b)
+                }
             }
             if (currentRigId() != rigId || !api.putProperties(path, properties)) return@withContext false
             currentRigId() == rigId
@@ -135,7 +141,7 @@ class PrimeRemoteClient(
         val scene = footswitch.intValue("LastScene") ?: return@withContext null
         val state = footswitch.intValue("LastSceneState") ?: return@withContext null
         val side = SceneSide.fromState(state) ?: return@withContext null
-        if (scene !in 0..5) return@withContext null
+        if (scene !in 0..7) return@withContext null
         if (currentRigId() != rigId) return@withContext null
         ScenePosition(scene + 1, side, rigId)
     }
@@ -168,6 +174,44 @@ class PrimeRemoteClient(
             deviceName = connection.deviceName,
             slots = slots,
         )
+    }
+
+    suspend fun setEffectState(slotNumber: Int, desiredState: SlotState, expectedRigId: String): EffectsSnapshot = withContext(Dispatchers.IO) {
+        require(slotNumber in 1..14) { "Effect slot must be 1 through 14" }
+        require(desiredState == SlotState.ON || desiredState == SlotState.OFF) { "Effect state must be ON or OFF" }
+        require(expectedRigId.isNotBlank()) { "A confirmed active rig is required" }
+
+        val connection = connect()
+        require(connection.rigId == expectedRigId) { "Active rig changed before the effect command; sync again" }
+        val before = readEffects()
+        require(before.rigId == expectedRigId) { "Active rig changed while effect state was read" }
+        val slot = before.slots[slotNumber - 1]
+        require(slot.name != null && slot.evidence == SlotEvidence.CONFIRMED && (slot.state == SlotState.ON || slot.state == SlotState.OFF)) {
+            "Effect slot $slotNumber is not a confirmed populated slot"
+        }
+        if (slot.state == desiredState) return@withContext before
+
+        val pathPart = URLEncoder.encode(slot.name.replace(' ', '_'), Charsets.UTF_8.name()).replace("+", "%20")
+        val path = "/Evil/Engine/Patch/$pathPart"
+        val properties = api.properties(path)
+        val control = effectControl(properties)
+            ?: throw PrimeRemoteException("${slot.name} exposes no unambiguous on/off property; no change was sent")
+        if (currentRigId() != expectedRigId) throw PrimeRemoteException("Active rig changed before the effect command; no change was sent")
+        val value = if (control.bypass) desiredState == SlotState.OFF else desiredState == SlotState.ON
+        if (!api.putProperties(path, mapOf(control.key to value))) throw PrimeRemoteException("Prime rejected the effect change; no readback was confirmed")
+
+        var latest: EffectsSnapshot? = null
+        repeat(5) { attempt ->
+            if (attempt > 0) delay(100)
+            if (currentRigId() != expectedRigId) throw PrimeRemoteException("Active rig changed while the effect state was being verified")
+            val readback = readEffects()
+            if (readback.rigId != expectedRigId) throw PrimeRemoteException("Active rig changed while the effect state was being verified")
+            latest = readback
+            val actual = readback.slots[slotNumber - 1]
+            if (actual.evidence == SlotEvidence.CONFIRMED && actual.state == desiredState) return@withContext readback
+        }
+        val actual = latest?.slots?.get(slotNumber - 1)?.state?.name?.lowercase() ?: "unavailable"
+        throw PrimeRemoteException("Requested ${slot.name} ${desiredState.name.lowercase()}, but readback is $actual; check the pedal before trying again")
     }
 
     fun disconnect() {
@@ -265,6 +309,16 @@ class PrimeRemoteClient(
         val values = enabledKeys.mapNotNull { key -> (properties[key] as? Boolean)?.let { key to it } }
         if (values.size == 1) return if (values.single().second) SlotState.ON else SlotState.OFF
         return null
+    }
+
+    private data class EffectControl(val key: String, val bypass: Boolean)
+
+    private fun effectControl(properties: Map<String, Any?>): EffectControl? {
+        listOf("Bypass", "Bypassed", "IsBypassed").firstOrNull { properties[it] is Boolean }?.let {
+            return EffectControl(it, bypass = true)
+        }
+        val enabled = listOf("Enabled", "Enable", "On", "Active").filter { properties[it] is Boolean }
+        return enabled.singleOrNull()?.let { EffectControl(it, bypass = false) }
     }
 }
 

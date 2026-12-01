@@ -40,7 +40,7 @@ class PitchRecallCoordinatorTest {
         assertEquals(RecallStatus.CONFIRMED, coordinator.recall(Note.G, Note.G).status)
         assertEquals(ScenePosition(3, SceneSide.B, "rig-1"), prime.lastScenePosition())
         assertEquals(RecallStatus.CONFIRMED, coordinator.recall(Note.A, Note.G).status)
-        assertEquals(ScenePosition(4, SceneSide.B, "rig-1"), prime.lastScenePosition())
+        assertEquals(ScenePosition(5, SceneSide.B, "rig-1"), prime.lastScenePosition())
         assertEquals(RecallStatus.CONFIRMED, coordinator.recall(Note.D_SHARP, Note.G).status)
         assertEquals(ScenePosition(1, SceneSide.B, "rig-1"), prime.lastScenePosition())
     }
@@ -95,7 +95,7 @@ private class SimulatedPrime(
     private val disconnectAfterCommands: Int? = null,
     private val commandPauseMillis: Long = 0,
 ) : MidiCommandTransport, SceneStateReader {
-    private val states = (1..6).associateWith { SceneSide.B }.toMutableMap()
+    private val states = (1..8).associateWith { SceneSide.B }.toMutableMap()
     private val events = mutableListOf<Int>()
     private val boundaries = mutableListOf<Int>()
     private var last: ScenePosition? = null
@@ -109,10 +109,10 @@ private class SimulatedPrime(
     override suspend fun sendControlChange(controller: Int, value: Int): Boolean {
         if (!isConnected) return false
         if (commandPauseMillis > 0) kotlinx.coroutines.delay(commandPauseMillis)
-        if (controller !in 21..26 || value != 127) return false
+        if (controller !in 21..28 || value != 127) return false
         val scene = controller - 20
         if (scene == 3 && last?.scene != 3 && resetBehavior == ResetBehavior.CLEARS) {
-            (1..6).forEach { states[it] = SceneSide.B }
+            (1..8).forEach { states[it] = SceneSide.B }
         }
         val next = if (states[scene] == SceneSide.A) SceneSide.B else SceneSide.A
         states[scene] = next

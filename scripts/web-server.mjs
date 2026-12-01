@@ -3,7 +3,18 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BackupStore } from '../web/backup-store.mjs';
-import { buildOverwrite, detectPitchSlots, normalizeHost, PrimeRemoteClient, stableStringify } from '../web/prime-api.mjs';
+import {
+  buildOverwrite,
+  changedSceneSwitches,
+  detectEffectSwitchTargets,
+  detectPitchSlots,
+  equalSceneSwitch,
+  equalSceneSnapshot,
+  normalizeHost,
+  PrimeRemoteClient,
+  sceneSnapshotMismatch,
+  stableStringify,
+} from '../web/prime-api.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const webRoot = path.join(root, 'web');
@@ -58,21 +69,27 @@ function expectedAtProgress(operation, progress) {
 async function prepareOverwrite(body) {
   const client = clientFor(body.host);
   const connection = await client.connect();
-  const before = await client.readScenes();
+  const [before, effects] = await Promise.all([client.readScenes(), client.readEffects()]);
   if (!before || before.rigId !== connection.rigId || Object.keys(before.switches).length !== 8) {
     throw new Error('A complete, stable eight-switch snapshot could not be read');
   }
-  const pitchSlots = detectPitchSlots(before);
-  const after = buildOverwrite(before, body.playingRoot);
+  if (effects.rigId !== before.rigId) throw new Error('The active rig changed while effect and switch state were read');
+  const pitchSlots = detectPitchSlots(before, effects);
+  const effectTargets = detectEffectSwitchTargets(effects);
+  const after = buildOverwrite(before, body.playingRoot, effectTargets);
   const backup = store.createBackup(before);
   const reopened = store.getBackup(backup.id);
   if (!reopened || stableStringify(reopened.snapshot) !== stableStringify(before)) {
     throw new Error(`Backup ${backup.id} did not reopen exactly; no rig writes were attempted`);
   }
-  if (await client.currentRigId() !== before.rigId || stableStringify(await client.readScenes()) !== stableStringify(before)) {
+  if (await client.currentRigId() !== before.rigId || !equalSceneSnapshot(await client.readScenes(), before)) {
     throw new Error(`Rig changed while the backup was prepared; backup ${backup.id} was retained`);
   }
-  const operationId = store.createOperation({
+  const existingOperation = store.listPendingOperations()
+    .filter((operation) => operation.kind === 'overwrite' && operation.status === 'prepared' && operation.rigId === before.rigId)
+    .map((operation) => store.getOperation(operation.id))
+    .find((operation) => operation && equalSceneSnapshot(operation.before, before) && equalSceneSnapshot(operation.after, after));
+  const operationId = existingOperation?.id ?? store.createOperation({
     backupId: backup.id,
     kind: 'overwrite',
     rigId: before.rigId,
@@ -84,14 +101,19 @@ async function prepareOverwrite(body) {
     state.blocks.find((block) => block.slot === pitchSlots.dropTuneSlot),
     state.blocks.find((block) => block.slot === pitchSlots.upTuneSlot),
   ].map((block) => `${block.blockId}/${block.presetId ?? '—'}/${block.mode === 1 ? 'ON' : block.mode === 2 ? 'OFF' : 'No Change'}`).join(' · ');
+  const switchesToWrite = changedSceneSwitches(before, after);
   return {
     operationId,
     backupId: backup.id,
     rig: { name: before.rigName, id: before.rigId, firmware: before.firmware },
     pitchSlots,
+    effectTargets,
     playingRoot: body.playingRoot,
-    changes: Array.from({ length: 6 }, (_, index) => {
-      const scene = index + 1;
+    changes: switchesToWrite.map((scene) => {
+      if (scene === 4 || scene === 8) {
+        const effect = scene === 4 ? effectTargets.acousticSim : effectTargets.firstDistortion;
+        return { scene, label: effect.name, assignment: `${effect.name} · latch on/off` };
+      }
       return {
         scene,
         label: after.switches[scene].userLabel,
@@ -99,8 +121,9 @@ async function prepareOverwrite(body) {
         stateB: tunerSummary(after.switches[scene].b),
       };
     }),
-    preservedSwitches: [7, 8],
-    message: 'Backup reopened and the preview still matches the active rig. No scene writes have happened.',
+    switchNumbers: switchesToWrite,
+    preservedSwitches: Array.from({ length: 8 }, (_, index) => index + 1).filter((number) => !switchesToWrite.includes(number)),
+    message: `Backup ${backup.reused ? 'reused because the rig snapshot is identical' : 'created and reopened'}; the preview matches the active rig. No switch writes have happened.`,
   };
 }
 
@@ -115,7 +138,7 @@ async function prepareRestore(body) {
   if (!before || before.rigId !== backup.rigId || Object.keys(before.switches).length !== 8) {
     throw new Error('Restore requires a complete eight-switch snapshot from the matching rig');
   }
-  const after = mergedSnapshot(backup.snapshot, { 7: before.switches[7], 8: before.switches[8] });
+  const after = mergedSnapshot(backup.snapshot, {});
   const operationId = store.createOperation({
     backupId: backup.id,
     kind: 'restore',
@@ -128,9 +151,12 @@ async function prepareRestore(body) {
     operationId,
     backupId: backup.id,
     rig: { name: before.rigName, id: before.rigId, firmware: before.firmware },
-    changes: Array.from({ length: 6 }, (_, index) => ({ scene: index + 1, label: after.switches[index + 1].userLabel })),
-    preservedSwitches: [7, 8],
-    message: 'Restore preview is current. Only switches 1–6 will be written; current 7–8 will be preserved.',
+    changes: changedSceneSwitches(before, after).map((scene) => ({ scene, label: after.switches[scene].userLabel })),
+    switchNumbers: changedSceneSwitches(before, after),
+    preservedSwitches: changedSceneSwitches(before, after).length
+      ? Array.from({ length: 8 }, (_, index) => index + 1).filter((number) => !changedSceneSwitches(before, after).includes(number))
+      : Array.from({ length: 8 }, (_, index) => index + 1),
+    message: 'Restore preview is current. Only the assignments that differ from this backup will be written.',
   };
 }
 
@@ -138,7 +164,7 @@ async function applyOperation(body) {
   const operation = store.getOperation(body.operationId);
   if (!operation) throw new Error('Reviewed operation was not found');
   if (body.confirm !== operation.id) throw new Error('Confirmation did not match this reviewed operation');
-  if (!['prepared', 'applying'].includes(operation.status)) throw new Error(`This operation is ${operation.status} and cannot be applied again`);
+  if (!['prepared', 'applying', 'partial', 'interrupted'].includes(operation.status)) throw new Error(`This operation is ${operation.status} and cannot be resumed`);
   const backup = store.getBackup(operation.backupId);
   if (!backup || backup.rigId !== operation.rigId || backup.firmware !== operation.firmware) {
     throw new Error('The durable backup is missing or does not match this operation');
@@ -146,27 +172,43 @@ async function applyOperation(body) {
   const client = clientFor(body.host);
   if (await client.currentRigId() !== operation.rigId) throw new Error('Active rig does not match the reviewed operation');
 
-  const expectedBefore = expectedAtProgress(operation, operation.progress);
-  if (stableStringify(await client.readScenes()) !== stableStringify(expectedBefore)) {
-    store.updateOperation(operation.id, { status: 'stale', progress: operation.progress, verified: operation.verified, error: 'Rig changed after preview; backup retained' });
-    throw new Error(`Rig changed after preview; no further writes were attempted. Backup ${operation.backupId} is retained.`);
+  const changed = changedSceneSwitches(operation.before, operation.after);
+  let progress = [];
+  let verified = [];
+  const actualBeforeResume = await client.readScenes();
+  for (const scene of changed) {
+    const observed = actualBeforeResume?.switches[scene];
+    if (equalSceneSwitch(observed, operation.after.switches[scene])) {
+      progress.push(scene);
+      verified.push(scene);
+    } else if (!equalSceneSwitch(observed, operation.before.switches[scene])) {
+      const mismatch = sceneSnapshotMismatch({ ...operation.before, switches: { ...operation.before.switches, [scene]: operation.before.switches[scene] } }, actualBeforeResume);
+      store.updateOperation(operation.id, { status: 'partial', progress: operation.progress, verified: operation.verified, error: `Switch ${scene} is neither the reviewed before nor after state; ${mismatch}` });
+      throw new Error(`Switch ${scene} is in an unreviewed state; no further writes were attempted. Restore from backup ${operation.backupId} or prepare a new preview.`);
+    }
+  }
+  const expectedBefore = expectedAtProgress(operation, progress);
+  if (!equalSceneSnapshot(actualBeforeResume, expectedBefore)) {
+    const mismatch = sceneSnapshotMismatch(expectedBefore, actualBeforeResume);
+    store.updateOperation(operation.id, { status: progress.length ? 'partial' : 'stale', progress, verified, error: `Rig changed after preview; ${mismatch}` });
+    throw new Error(`Rig changed after preview; ${mismatch}. No further writes were attempted. Backup ${operation.backupId} is retained.`);
   }
 
-  let progress = [...operation.progress];
-  let verified = [...operation.verified];
   store.updateOperation(operation.id, { status: 'applying', progress, verified });
-  for (let scene = 1; scene <= 6; scene++) {
+  for (const scene of changed) {
     if (progress.includes(scene)) continue;
     const expected = expectedAtProgress(operation, progress);
-    if (await client.currentRigId() !== operation.rigId || stableStringify(await client.readScenes()) !== stableStringify(expected)) {
-      store.updateOperation(operation.id, { status: 'partial', progress, verified, error: `Rig changed at switch ${scene}; backup retained` });
-      throw new Error(`Rig changed at switch ${scene}; stopped. Backup ${operation.backupId} is retained.`);
+    const actualBeforeWrite = await client.readScenes();
+    if (await client.currentRigId() !== operation.rigId || !equalSceneSnapshot(actualBeforeWrite, expected)) {
+      const mismatch = sceneSnapshotMismatch(expected, actualBeforeWrite);
+      store.updateOperation(operation.id, { status: 'partial', progress, verified, error: `Rig changed at switch ${scene}; ${mismatch}` });
+      throw new Error(`Rig changed at switch ${scene}; ${mismatch}. Stopped. Backup ${operation.backupId} is retained.`);
     }
     try {
       if (!(await client.writeScene(scene, operation.after.switches[scene]))) throw new Error('Prime rejected the scene write');
       const actual = await client.readScenes();
       const expectedAfter = expectedAtProgress(operation, [...progress, scene]);
-      if (stableStringify(actual) !== stableStringify(expectedAfter)) throw new Error('Scene readback differed from the reviewed change');
+      if (!equalSceneSnapshot(actual, expectedAfter)) throw new Error(`Scene readback differed from the reviewed change: ${sceneSnapshotMismatch(expectedAfter, actual)}`);
       progress.push(scene);
       verified.push(scene);
       store.updateOperation(operation.id, { status: 'applying', progress, verified });
@@ -176,17 +218,21 @@ async function applyOperation(body) {
     }
   }
 
-  if (await client.currentRigId() !== operation.rigId || !(await client.saveRig())) {
+  if (changed.length && (await client.currentRigId() !== operation.rigId || !(await client.saveRig()))) {
     store.updateOperation(operation.id, { status: 'partial', progress, verified, error: 'Rig save failed; backup retained' });
     throw new Error(`Rig save failed; backup ${operation.backupId} is retained.`);
   }
   const readback = await client.readScenes();
-  if (stableStringify(readback) !== stableStringify(operation.after)) {
-    store.updateOperation(operation.id, { status: 'partial', progress, verified, error: 'Saved readback differed; backup retained' });
-    throw new Error(`Saved readback differed from preview; backup ${operation.backupId} is retained.`);
+  if (!equalSceneSnapshot(readback, operation.after)) {
+    const mismatch = sceneSnapshotMismatch(operation.after, readback);
+    store.updateOperation(operation.id, { status: 'partial', progress, verified, error: `Saved readback differed; ${mismatch}` });
+    throw new Error(`Saved readback differed from preview: ${mismatch}. Backup ${operation.backupId} is retained.`);
   }
   const result = store.updateOperation(operation.id, { status: operation.kind === 'restore' ? 'restored' : 'applied', progress, verified });
-  return { operation: result, message: operation.kind === 'restore' ? 'Original states 1–6 restored and verified; current 7–8 preserved.' : 'Switches 1–6 saved and read back; switches 7–8 are unchanged.' };
+  return {
+    operation: result,
+    message: `${operation.kind === 'restore' ? 'Backup restored' : 'Reviewed assignments applied'} and read back on ${changed.length ? `switches ${changed.join(', ')}` : 'all switches (already matched)'}${operation.kind === 'restore' ? '' : '; pitch is on 1, 2, 3, 5, 6, 7, Acoust Sim is on 4, and the first distortion is on 8'}.`,
+  };
 }
 
 async function handleApi(request, response, url) {
@@ -210,8 +256,26 @@ async function handleApi(request, response, url) {
     if (url.pathname === '/api/prime/effects') {
       return json(response, 200, await clientFor(body.host).readEffects());
     }
+    if (url.pathname === '/api/prime/effects/set') {
+      const client = clientFor(body.host);
+      return json(response, 200, await client.setEffectState(Number(body.slot), body.state, body.rigId));
+    }
     if (url.pathname === '/api/prime/scenes') {
       return json(response, 200, await clientFor(body.host).readScenes());
+    }
+    if (url.pathname === '/api/prime/scene/activate') {
+      const client = clientFor(body.host);
+      return json(response, 200, await client.activateSceneState(Number(body.switchNumber), body.side, body.rigId || body.expectedRigId));
+    }
+    if (url.pathname === '/api/prime/footswitch/press') {
+      const client = clientFor(body.host);
+      return json(response, 200, await client.pressFootswitch(Number(body.switchNumber), body.rigId));
+    }
+    if (url.pathname === '/api/backups/delete') {
+      if (!body.backupId || body.confirm !== body.backupId) throw new Error('Backup deletion confirmation did not match');
+      const result = store.deleteBackup(body.backupId);
+      if (!result.deleted) throw new Error(result.reason);
+      return json(response, 200, result);
     }
     if (url.pathname === '/api/overwrite/prepare') {
       return json(response, 200, await prepareOverwrite(body));
@@ -264,7 +328,7 @@ const server = createServer((request, response) => {
 
 server.listen(port, host, () => {
   console.log(`HeadRush Prime Controller Web is ready at http://${host}:${port}`);
-  console.log('MIDI output requires a browser with Web MIDI support; scene operations require explicit confirmation in the UI.');
+  console.log('Prime control uses the local Remote API over Wi-Fi; scene writes require a reviewed preview and explicit confirmation.');
 });
 
 function shutdown() {

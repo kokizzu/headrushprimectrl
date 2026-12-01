@@ -4,7 +4,21 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { BackupStore } from './backup-store.mjs';
-import { buildOverwrite, isFullSizePrimeName, normalizeHost, NOTE_NAMES, PITCH_PAD_NOTES, recallTarget, semitoneOffset, stableStringify } from './prime-api.mjs';
+import {
+  buildOverwrite,
+  changedSceneSwitches,
+  detectEffectSwitchTargets,
+  equalSceneSnapshot,
+  isFullSizePrimeName,
+  normalizeHost,
+  NOTE_NAMES,
+  PITCH_PAD_NOTES,
+  PrimeRemoteClient,
+  recallTarget,
+  sceneSnapshotMismatch,
+  semitoneOffset,
+  stableStringify,
+} from './prime-api.mjs';
 
 function sceneState(label) {
   return {
@@ -14,6 +28,8 @@ function sceneState(label) {
       { slot: 2, blockId: 'Drop Tune', presetId: '+ Down 5', mode: 1 },
       { slot: 3, blockId: 'Up Tune', presetId: '+ Up 2', mode: 2 },
       { slot: 4, blockId: 'Delay', presetId: 'Delay preset', mode: 1 },
+      { slot: 5, blockId: 'Acoust Sim', presetId: null, mode: 0 },
+      { slot: 6, blockId: 'D1 Dist', presetId: null, mode: 0 },
     ],
     midiActions: [],
     midiOutPresetName: `MIDI ${label}`,
@@ -57,45 +73,104 @@ test('full-size Prime identifiers accept the firmware suffix without matching ot
 test('pitch offsets and scene positions cover all chromatic notes', () => {
   assert.deepEqual(PITCH_PAD_NOTES, ['D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 'C', 'C#']);
   assert.deepEqual(NOTE_NAMES.map((note) => semitoneOffset(note, 'G')), [5, 6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4]);
-  assert.deepEqual(recallTarget('D#', 'G'), { note: 'D#', offset: -4, scene: 1, side: 'B' });
-  assert.deepEqual(recallTarget('G', 'G'), { note: 'G', offset: 0, scene: 3, side: 'B' });
-  assert.deepEqual(recallTarget('C#', 'G'), { note: 'C#', offset: 6, scene: 6, side: 'B' });
+  assert.deepEqual(recallTarget('D#', 'G'), { note: 'D#', offset: -4, scene: 1, switchNumber: 1, side: 'B' });
+  assert.deepEqual(recallTarget('G', 'G'), { note: 'G', offset: 0, scene: 3, switchNumber: 3, side: 'B' });
+  assert.deepEqual(recallTarget('C#', 'G'), { note: 'C#', offset: 6, scene: 6, switchNumber: 7, side: 'B' });
 });
 
-test('pitch overwrite auto-detects two tuner slots and generates labels and preset names', () => {
+const effectSlots = [
+  { number: 2, name: 'Drop Tune', state: 'OFF' },
+  { number: 3, name: 'Up Tune', state: 'OFF' },
+  { number: 5, name: 'Acoust Sim', state: 'OFF' },
+  { number: 6, name: 'D1 Dist', state: 'OFF' },
+  { number: 7, name: 'DC Distort', state: 'OFF' },
+];
+const effectTargets = detectEffectSwitchTargets({ slots: effectSlots });
+
+test('pitch overwrite uses the left 2x3, colors A green/B lime, and assigns switches 4 and 8', () => {
   const before = fixtureSnapshot();
-  const after = buildOverwrite(before, 'G');
-  assert.deepEqual(after.switches[7], before.switches[7]);
-  assert.deepEqual(after.switches[8], before.switches[8]);
-  assert.deepEqual(Array.from({ length: 6 }, (_, index) => after.switches[index + 1].userLabel), ['D/D#', 'E/F', 'F#/G', 'G#/A', 'A#/B', 'C/C#']);
+  const after = buildOverwrite(before, 'G', effectTargets);
+  assert.deepEqual(Array.from({ length: 3 }, (_, index) => after.switches[index + 1].userLabel), ['D/D#', 'E/F', 'F#/G']);
+  assert.deepEqual([after.switches[5].userLabel, after.switches[6].userLabel, after.switches[7].userLabel], ['G#/A', 'A#/B', 'C/C#']);
+  assert.equal(after.switches[4].mode, 0);
+  assert.equal(after.switches[4].numberOfStates, 1);
+  assert.equal(after.switches[4].module, 'Acoust Sim');
+  assert.equal(after.switches[4].operation, 'On');
+  assert.equal(after.switches[4].userLabel, 'Acoust Sim');
+  assert.equal(after.switches[8].mode, 0);
+  assert.equal(after.switches[8].numberOfStates, 1);
+  assert.equal(after.switches[8].module, 'D1 Dist');
+  assert.equal(after.switches[8].userLabel, 'D1 Dist');
   assert.equal(after.switches[1].a.label, 'D/D#');
   assert.equal(after.switches[1].b.label, 'D/D#');
   assert.equal(after.switches[1].a.blocks[1].presetId, '+ Down 5');
   assert.equal(after.switches[1].a.blocks[1].mode, 1);
   assert.equal(after.switches[1].a.blocks[2].mode, 2);
-  assert.equal(after.switches[6].b.blocks[2].presetId, '+ Up 6');
+  assert.equal(after.switches[7].b.blocks[2].presetId, '+ Up 6');
   assert.equal(after.switches[6].b.blocks[2].mode, 1);
   assert.equal(after.switches[3].b.blocks[1].mode, 2);
   assert.equal(after.switches[3].b.blocks[2].mode, 2);
+  for (const switchNumber of [1, 2, 3, 5, 6, 7]) {
+    assert.equal(after.switches[switchNumber].a.macroColour, 1);
+    assert.equal(after.switches[switchNumber].b.macroColour, 2);
+  }
   assert.equal(after.switches[1].a.blocks[0].mode, 0);
   assert.equal(after.switches[1].a.midiOutPresetName, before.switches[1].a.midiOutPresetName);
+  assert.deepEqual(changedSceneSwitches(before, after), [1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
 test('pitch overwrite refuses missing or inconsistent tuner slots', () => {
   const before = fixtureSnapshot();
   before.switches[2].a.blocks[1].blockId = 'Empty Slot';
   before.switches[2].b.blocks[1].blockId = 'Empty Slot';
-  assert.throws(() => buildOverwrite(before, 'G'), /Drop Tune must appear/);
+  assert.throws(() => buildOverwrite(before, 'G', effectTargets), /Drop Tune must appear/);
+});
+
+test('first distortion target is selected by effect-chain order', () => {
+  assert.deepEqual(effectTargets, {
+    acousticSim: { slot: 5, name: 'Acoust Sim' },
+    firstDistortion: { slot: 6, name: 'D1 Dist' },
+  });
+  assert.throws(() => detectEffectSwitchTargets({ slots: [{ number: 1, name: 'Acoust Sim', state: 'OFF' }] }), /No distortion/);
+});
+
+test('scene snapshots ignore selected editor tab but report assignment mismatches', () => {
+  const expected = fixtureSnapshot();
+  const actual = structuredClone(expected);
+  actual.switches[1].activeState = 1;
+  assert.equal(equalSceneSnapshot(expected, actual), true);
+  actual.switches[4].module = 'Wrong effect';
+  assert.equal(equalSceneSnapshot(expected, actual), false);
+  assert.match(sceneSnapshotMismatch(expected, actual), /switch 4 module/);
+});
+
+test('latch switch verification ignores scene states that the mode does not use', () => {
+  const expected = fixtureSnapshot();
+  const actual = structuredClone(expected);
+  for (const snapshot of [expected, actual]) {
+    snapshot.switches[4].mode = 0;
+    snapshot.switches[4].module = 'Acoust Sim';
+    snapshot.switches[4].operation = 'On';
+    snapshot.switches[4].userLabel = 'Acoust Sim';
+  }
+  actual.switches[4].a.label = 'Acoust Sim';
+  actual.switches[4].b.label = 'Acoust Sim';
+  assert.equal(equalSceneSnapshot(expected, actual), true);
+  actual.switches[4].module = 'Other effect';
+  assert.equal(equalSceneSnapshot(expected, actual), false);
 });
 
 test('compressed SQLite backup and operation state reopen exactly', () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'prime-controller-test-'));
   const filename = path.join(directory, 'state.sqlite');
   const before = fixtureSnapshot();
-  const after = buildOverwrite(before, 'G');
+  const after = buildOverwrite(before, 'G', effectTargets);
   try {
     const store = new BackupStore(filename);
     const backup = store.createBackup(before);
+    const duplicate = store.createBackup(before);
+    assert.equal(duplicate.id, backup.id);
+    assert.equal(duplicate.reused, true);
     assert.deepEqual(store.getBackup(backup.id).snapshot, before);
     const operationId = store.createOperation({ backupId: backup.id, kind: 'overwrite', rigId: before.rigId, firmware: before.firmware, before, after });
     store.updateOperation(operationId, { status: 'applying', progress: [1, 2], verified: [1, 2] });
@@ -107,8 +182,158 @@ test('compressed SQLite backup and operation state reopen exactly', () => {
     assert.equal(operation.status, 'applying');
     assert.deepEqual(operation.progress, [1, 2]);
     assert.equal(stableStringify(operation.after), stableStringify(after));
+    const partial = reopened.updateOperation(operationId, { status: 'partial', progress: [1, 2], verified: [1, 2] });
+    assert.equal(partial.status, 'partial');
+    assert.equal(reopened.deleteBackup(backup.id).deleted, false);
+    reopened.updateOperation(operationId, { status: 'applied' });
+    assert.equal(reopened.deleteBackup(backup.id).deleted, true);
+    assert.equal(reopened.getBackup(backup.id), null);
     reopened.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+function mockPrime({ sceneFeedback = true, activeFeedback = true } = {}) {
+  const moduleTypes = ['Empty', 'Drop Tune', 'Up Tune', 'Empty', 'Acoust Sim', 'D1 Dist', 'DC Distort', 'Empty', 'Flanger', 'AIR Reverb', 'Chorus', 'Amp', 'Cab', 'Volume'];
+  const chain = Object.fromEntries(moduleTypes.map((_, index) => [`ModuleType${index + 1}`, index]));
+  const blocks = Object.fromEntries(moduleTypes.map((name) => [name.replaceAll(' ', '_'), { Bypass: ['Drop Tune', 'Up Tune', 'Acoust Sim', 'D1 Dist', 'DC Distort', 'Flanger', 'AIR Reverb', 'Chorus'].includes(name) }]));
+  const footswitch = {
+    LastScene: -1,
+    LastSceneState: 0,
+  };
+  for (let number = 1; number <= 8; number++) {
+    footswitch[`ModeNew${number}`] = number === 4 || number === 8 ? 0 : 2;
+    footswitch[`Module${number}`] = number === 4 ? 'Chorus' : number === 8 ? 'AIR Reverb' : 'Drop Tune';
+    footswitch[`Operation${number}`] = 'On';
+    footswitch[`UserFootSwitchText${number}`] = `Old ${number}`;
+    footswitch[`SceneNumberOfStates${number}`] = [1, 2, 3, 5, 6, 7].includes(number) ? 2 : 1;
+    footswitch[`SceneState${number}`] = 0;
+    footswitch[`SceneActive${number}`] = false;
+    footswitch[`MacroColour${number}`] = 3;
+    footswitch[`State2MacroColour${number}`] = 3;
+    footswitch[`SceneDoubleSwitch${number}`] = 0;
+    footswitch[`ScenePathSwitch${number}`] = 0;
+    footswitch[`State2SceneDoubleSwitch${number}`] = 0;
+    footswitch[`State2ScenePathSwitch${number}`] = 0;
+    footswitch[`SceneMIDIOut${number}`] = '--';
+    footswitch[`State2SceneMIDIOut${number}`] = '--';
+    for (let slot = 1; slot <= 14; slot++) {
+      const effect = moduleTypes[slot - 1] || 'Empty';
+      footswitch[`Scene${number}_${slot}_Effect`] = effect;
+      footswitch[`Scene${number}_${slot}_Mode`] = 0;
+      footswitch[`Scene${number}Slot${slot}Preset`] = 'No Preset';
+      footswitch[`State2Scene${number}_${slot}_Effect`] = effect;
+      footswitch[`State2Scene${number}_${slot}_Mode`] = 0;
+      footswitch[`State2Scene${number}Slot${slot}Preset`] = 'No Preset';
+    }
+  }
+  const calls = [];
+  const response = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+  const fetchImpl = async (input, init = {}) => {
+    const url = new URL(input);
+    const endpoint = url.pathname.replace('/api/v1', '');
+    const method = init.method || 'GET';
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ endpoint, method, body });
+    if (endpoint === '/object-properties/Evil/Gui') return response({ DeviceName: 'HeadRush Prime_5520', AppVersion: 'test-fw' });
+    if (endpoint === '/object-properties/Evil/API/Rigs') return response({ loadedID: 'rig-1', loadedName: 'Mock rig' });
+    if (endpoint === '/object-properties/Evil/API/Blocks') return response({ ModuleTypes: moduleTypes });
+    if (endpoint === '/object-properties/Evil/Engine/Patch/Chain') return response(chain);
+    if (endpoint === '/object-properties/Evil/Engine/FootSwitch') {
+      if (method === 'PUT') {
+        Object.assign(footswitch, body);
+        if (!activeFeedback) {
+          for (let number = 1; number <= 8; number++) if (body[`SceneActive${number}`] === true) footswitch[`SceneActive${number}`] = false;
+        }
+        if (sceneFeedback) {
+          for (let number = 1; number <= 8; number++) if (body[`SceneActive${number}`] === true) {
+            for (let active = 1; active <= 8; active++) footswitch[`SceneActive${active}`] = active === number;
+            footswitch.LastScene = number - 1;
+            footswitch.LastSceneState = footswitch[`SceneState${number}`];
+          }
+        }
+        return response({});
+      }
+      return response(footswitch);
+    }
+    if (endpoint.startsWith('/object-properties/Evil/Engine/Patch/')) {
+      const name = decodeURIComponent(endpoint.slice('/object-properties/Evil/Engine/Patch/'.length)).replaceAll('/', '_');
+      const properties = blocks[name];
+      if (!properties) return response({}, 404);
+      if (method === 'PUT') Object.assign(properties, body);
+      return response(properties);
+    }
+    if (endpoint.startsWith('/object-method/Evil/Engine/FootSwitch/')) {
+      if (endpoint.endsWith('/createNewSceneState')) return response({ methodReturnValue: true });
+      return response({ methodReturnValue: true });
+    }
+    if (endpoint === '/object-method/Evil/API/Rigs/saveRig') return response({ methodReturnValue: true });
+    return response({ error: `Unexpected ${method} ${endpoint}` }, 404);
+  };
+  return { client: new PrimeRemoteClient('192.168.1.50', fetchImpl), calls, footswitch, blocks };
+}
+
+test('browser direct effect control sets a requested state and confirms it by readback', async () => {
+  const mock = mockPrime();
+  const connection = await mock.client.connect();
+  const result = await mock.client.setEffectState(5, 'ON', connection.rigId);
+
+  assert.equal(mock.blocks.Acoust_Sim.Bypass, false);
+  assert.equal(result.slot.name, 'Acoust Sim');
+  assert.equal(result.slot.state, 'ON');
+  assert.equal(result.changed, true);
+});
+
+test('browser scene recall targets physical 2x3 switches and confirms direct Prime readback', async () => {
+  const mock = mockPrime();
+  const result = await mock.client.activateSceneState(7, 'B', 'rig-1');
+
+  assert.equal(result.confirmed, true);
+  assert.equal(mock.footswitch.SceneState7, 1);
+  assert.equal(mock.footswitch.SceneActive7, true);
+  assert.equal(mock.footswitch.LastScene, 6);
+});
+
+test('browser scene recall does not retry or claim confirmation when active feedback is unavailable', async () => {
+  const mock = mockPrime({ sceneFeedback: false, activeFeedback: false });
+  const result = await mock.client.activateSceneState(1, 'B', 'rig-1');
+
+  assert.equal(result.confirmed, false);
+  assert.equal(result.stateReadback, true);
+  assert.match(result.message, /unconfirmed/);
+  assert.equal(mock.calls.filter((call) => call.endpoint === '/object-properties/Evil/Engine/FootSwitch' && call.method === 'PUT').length, 1);
+});
+
+test('browser footswitch press confirms the active state from Prime scene readback', async () => {
+  const mock = mockPrime({ sceneFeedback: false });
+  const result = await mock.client.pressFootswitch(7, 'rig-1');
+
+  assert.equal(result.confirmed, true);
+  assert.equal(result.side, 'B');
+  assert.equal(result.evidence, 'scene-active-and-state-readback');
+  const secondPress = await mock.client.pressFootswitch(7, 'rig-1');
+  assert.equal(secondPress.confirmed, true);
+  assert.equal(secondPress.side, 'A');
+  assert.equal(mock.footswitch.SceneState7, 0);
+});
+
+test('scene assignment writes configure switch 4 and 8 as latching effect controls and add pitch on 7', async () => {
+  const mock = mockPrime();
+  const before = await mock.client.readScenes();
+  const effects = await mock.client.readEffects();
+  const after = buildOverwrite(before, 'G', detectEffectSwitchTargets(effects));
+
+  assert.equal(await mock.client.writeScene(4, after.switches[4]), true);
+  assert.equal(await mock.client.writeScene(8, after.switches[8]), true);
+  assert.equal(await mock.client.writeScene(7, after.switches[7]), true);
+  assert.equal(mock.footswitch.ModeNew4, 0);
+  assert.equal(mock.footswitch.Module4, 'Acoust Sim');
+  assert.equal(mock.footswitch.Operation4, 'On');
+  assert.equal(mock.footswitch.ModeNew8, 0);
+  assert.equal(mock.footswitch.Module8, 'D1 Dist');
+  assert.equal(mock.footswitch.ModeNew7, 2);
+  assert.equal(mock.footswitch.UserFootSwitchText7, 'C/C#');
+  assert.equal(mock.footswitch.MacroColour7, 1);
+  assert.equal(mock.footswitch.State2MacroColour7, 2);
 });

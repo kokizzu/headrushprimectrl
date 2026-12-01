@@ -1,4 +1,4 @@
-.PHONY: toolchain-report android-build android-test android-install
+.PHONY: toolchain-report android-build android-test android-install android-verify-startup
 
 toolchain-report:
 	node scripts/toolchain-report.mjs
@@ -11,3 +11,6 @@ android-test:
 
 android-install:
 	node scripts/android-install.mjs
+
+android-verify-startup:
+	node scripts/android-verify-startup.mjs

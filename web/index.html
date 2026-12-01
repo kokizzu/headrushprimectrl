@@ -17,7 +17,7 @@
       <div class="top-status">
         <span id="mode-badge" class="badge demo">DEMO</span>
         <span id="device-badge" class="badge muted">PRIME OFFLINE</span>
-        <button id="mode-toggle" class="quiet-button">Leave demo</button>
+        <button id="mode-toggle" class="quiet-button">Demo mode</button>
       </div>
     </header>
 
@@ -61,15 +61,6 @@
               <span>Prime host or private IP</span>
               <input id="prime-host" value="headrushprime.local" autocomplete="off" spellcheck="false">
             </label>
-            <label class="field midi-field">
-              <span>MIDI output</span>
-              <select id="midi-output"><option value="">Not connected</option></select>
-            </label>
-            <label class="field channel-field">
-              <span>Channel</span>
-              <select id="midi-channel"></select>
-            </label>
-            <button class="secondary-button" id="connect-midi">Connect MIDI</button>
             <button class="secondary-button" id="sync-effects">Sync effects</button>
           </div>
           <div id="notice" class="notice" role="status" aria-live="polite">Demo mode is active. No pedal commands will be sent.</div>
@@ -89,7 +80,7 @@
             </div>
             <div id="selected-song-roots" class="selected-roots"></div>
             <div id="pitch-pads" class="pitch-pads"></div>
-            <p class="hint">Offsets use the nearest shift from −5 to +6. Live recall needs Prime scene feedback and a MIDI output.</p>
+            <p class="hint">Offsets use the nearest shift from −5 to +6. The browser sends scene commands directly to Prime over Wi-Fi; no MIDI port is needed.</p>
           </article>
 
           <article class="panel effects-panel">
@@ -101,8 +92,20 @@
               <span id="effects-rig" class="rig-chip">Not synced</span>
             </div>
             <div id="effect-slots" class="effect-slots"></div>
-            <p class="hint">Only confirmed populated slots can send a toggle. Sync again after a toggle to read the new state.</p>
+            <p class="hint">Tap a confirmed slot to set it on or bypassed. The browser reads the result back from Prime before updating the state.</p>
           </article>
+        </section>
+
+        <section class="panel footswitch-panel">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">PRIME FOOTSWITCHES</p>
+              <h2>Press a switch</h2>
+            </div>
+            <span class="summary-note">Direct over Wi-Fi · no MIDI output</span>
+          </div>
+          <div id="footswitch-grid" class="footswitch-grid"></div>
+          <p class="hint">The left 2×3 holds pitch scenes. Switch 4 controls Acoust Sim; switch 8 controls the first distortion pedal in the active rig. If Prime cannot report a scene activation, the UI will say it is unconfirmed.</p>
         </section>
 
         <details class="panel maintenance-panel">
@@ -114,16 +117,16 @@
             <div class="maintenance-block">
               <h3>Prepare pitch scenes</h3>
               <p>Drop Tune and Up Tune are detected from the active rig. Scene names and presets are generated automatically from the playing root (for G: D/D#, E/F, F#/G, G#/A, A#/B, C/C#). The preview backs up the original rig first; no changes happen until you confirm Apply.</p>
-              <p>Negative shifts use <code>+ Down N</code>, positive shifts use <code>+ Up N</code>, and neutral turns both tuners off. Other slots remain No Change.</p>
+              <p>Negative shifts use <code>+ Down N</code>, positive shifts use <code>+ Up N</code>, and neutral turns both tuners off. State A is green and state B is lime. Switches 4 and 8 become effect latches.</p>
               <button class="secondary-button" id="prepare-overwrite">Prepare preview and backup</button>
               <div id="overwrite-preview" class="preview-box" hidden></div>
             </div>
             <div class="maintenance-block restore-block">
               <h3>Restore a saved backup</h3>
-              <p>Restore checks rig and firmware, previews the change, and preserves the current assignments on switches 7 and 8.</p>
+              <p>Choosing a backup immediately checks rig and firmware and previews every switch that would change. Restore returns all eight assignments to the saved snapshot.</p>
               <div class="restore-controls">
                 <label class="field restore-select"><span>Saved backup</span><select id="backup-select"><option value="">No backups yet</option></select></label>
-                <button class="secondary-button" id="prepare-restore">Prepare restore</button>
+                <button class="secondary-button danger-text" id="delete-backup" disabled>Delete backup</button>
               </div>
               <div id="restore-preview" class="preview-box" hidden></div>
             </div>

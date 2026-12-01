@@ -83,7 +83,7 @@ class PitchRecallCoordinator(
             return RecallStatus.NEEDS_CALIBRATION
         }
 
-        if (target.scene != 3 || target.side != SceneSide.B) {
+        if (target.switchNumber != 3 || target.side != SceneSide.B) {
             when (activate(scene = 3, side = SceneSide.B)) {
                 RecallStatus.CONFIRMED -> Unit
                 RecallStatus.SENT -> return@withLock RecallResult(
@@ -98,9 +98,9 @@ class PitchRecallCoordinator(
             }
         }
 
-        val status = activate(target.scene, target.side)
+        val status = activate(target.switchNumber, target.side)
         val message = when (status) {
-            RecallStatus.CONFIRMED -> "${note.label} confirmed · Scene ${target.scene}${target.side.label}"
+            RecallStatus.CONFIRMED -> "${note.label} confirmed · Switch ${target.switchNumber}${target.side.label}"
             RecallStatus.SENT -> "MIDI sent; the target state was not confirmed"
             RecallStatus.NEEDS_CALIBRATION -> "Needs calibration · stopped after an unexpected scene state"
             RecallStatus.DISCONNECTED -> "Connection changed during recall"

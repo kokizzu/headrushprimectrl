@@ -1,5 +1,6 @@
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 export const PITCH_PAD_NOTES = ['D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B', 'C', 'C#'];
+export const PITCH_SCENE_SWITCHES = [1, 2, 3, 5, 6, 7];
 
 export function isFullSizePrimeName(value) {
   return /^HeadRush Prime(?:_\d+)?$/i.test(String(value ?? '').trim());
@@ -36,6 +37,7 @@ export function recallTarget(target, playingRoot) {
     note: typeof target === 'number' ? NOTE_NAMES[target] : String(target).replace('♯', '#'),
     offset,
     scene: Math.floor(zeroBased / 2) + 1,
+    switchNumber: PITCH_SCENE_SWITCHES[Math.floor(zeroBased / 2)],
     side: zeroBased % 2 === 0 ? 'A' : 'B',
   };
 }
@@ -145,7 +147,7 @@ export class PrimeRemoteClient {
     const footswitch = await this.properties('/Evil/Engine/FootSwitch');
     const scene = numberValue(footswitch.LastScene);
     const state = numberValue(footswitch.LastSceneState);
-    if (scene === null || scene < 0 || scene > 5 || (state !== 0 && state !== 1)) return null;
+    if (scene === null || scene < 0 || scene > 7 || (state !== 0 && state !== 1)) return null;
     if (await this.currentRigId() !== rigId) return null;
     return { scene: scene + 1, side: state === 0 ? 'A' : 'B', rigId };
   }
@@ -170,12 +172,7 @@ export class PrimeRemoteClient {
       } catch {
         return { number, name, state: 'UNKNOWN', evidence: 'UNKNOWN' };
       }
-      for (const key of ['Bypass', 'Bypassed', 'IsBypassed']) {
-        if (typeof properties[key] === 'boolean') return { number, name, state: properties[key] ? 'OFF' : 'ON', evidence: 'CONFIRMED' };
-      }
-      const enabled = ['Enabled', 'Enable', 'On', 'Active'].filter((key) => typeof properties[key] === 'boolean');
-      if (enabled.length === 1) return { number, name, state: properties[enabled[0]] ? 'ON' : 'OFF', evidence: 'CONFIRMED' };
-      return { number, name, state: 'UNKNOWN', evidence: 'UNKNOWN' };
+      return { number, name, ...readEffectState(properties) };
     }));
     if (await this.currentRigId() !== connection.rigId) throw new PrimeRemoteError('Rig changed while effect sync was reading it; retry sync');
     return { ...connection, slots };
@@ -186,7 +183,7 @@ export class PrimeRemoteClient {
     const properties = await this.properties('/Evil/Engine/FootSwitch');
     const switches = {};
     for (let number = 1; number <= 8; number++) {
-      const required = number <= 6;
+      const required = PITCH_SCENE_SWITCHES.includes(number);
       const mode = numberValue(properties[`ModeNew${number}`], 0);
       const numberOfStates = numberValue(properties[`SceneNumberOfStates${number}`], 1);
       const activeState = numberValue(properties[`SceneState${number}`], 0);
@@ -208,7 +205,7 @@ export class PrimeRemoteClient {
   }
 
   async writeScene(scene, configuration) {
-    if (!Number.isInteger(scene) || scene < 1 || scene > 6) return false;
+    if (!Number.isInteger(scene) || scene < 1 || scene > 8) return false;
     const rigId = await this.currentRigId();
     if (!rigId) return false;
     const path = '/Evil/Engine/FootSwitch';
@@ -222,11 +219,124 @@ export class PrimeRemoteClient {
       [`ModeNew${scene}`]: configuration.mode,
       [`UserFootSwitchText${scene}`]: configuration.userLabel,
       [`SceneNumberOfStates${scene}`]: configuration.numberOfStates,
+      [`Module${scene}`]: configuration.module,
+      [`Operation${scene}`]: configuration.operation,
     };
-    writeSceneState(values, scene, '', configuration.a);
-    writeSceneState(values, scene, 'State2', configuration.b);
+    if (configuration.mode === 2) {
+      writeSceneState(values, scene, '', configuration.a);
+      if (configuration.numberOfStates === 2) writeSceneState(values, scene, 'State2', configuration.b);
+    }
     if (await this.currentRigId() !== rigId || !(await this.putProperties(path, values))) return false;
     return (await this.currentRigId()) === rigId;
+  }
+
+  async setEffectState(slotNumber, desiredState, expectedRigId) {
+    if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 14) throw new PrimeRemoteError('Effect slot must be 1 through 14');
+    if (!['ON', 'OFF'].includes(desiredState)) throw new PrimeRemoteError('Effect state must be ON or OFF');
+    const snapshot = await this.readEffects();
+    if (!expectedRigId || snapshot.rigId !== expectedRigId) throw new PrimeRemoteError('Active rig changed before the effect command; sync again');
+    const slot = snapshot.slots[slotNumber - 1];
+    if (!slot?.name || !['ON', 'OFF'].includes(slot.state) || slot.evidence !== 'CONFIRMED') {
+      throw new PrimeRemoteError(`Effect slot ${slotNumber} is not a confirmed populated slot`);
+    }
+    if (slot.state === desiredState) return { slot, snapshot, changed: false };
+
+    const path = `/Evil/Engine/Patch/${encodeURIComponent(slot.name.replaceAll(' ', '_')).replaceAll('%2F', '/')}`;
+    const properties = await this.properties(path);
+    const control = effectControlProperty(properties);
+    if (!control) throw new PrimeRemoteError(`${slot.name} exposes no unambiguous on/off property; no change was sent`);
+    if (await this.currentRigId() !== expectedRigId) throw new PrimeRemoteError('Active rig changed before the effect command; no change was sent');
+    await this.putProperties(path, { [control.key]: control.bypass ? desiredState === 'OFF' : desiredState === 'ON' });
+
+    let actual = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+      if (await this.currentRigId() !== expectedRigId) throw new PrimeRemoteError('Active rig changed while the effect state was being verified');
+      const readback = await this.readEffects();
+      actual = readback.slots[slotNumber - 1];
+      if (readback.rigId !== expectedRigId) throw new PrimeRemoteError('Active rig changed while the effect state was being verified');
+      if (actual?.evidence === 'CONFIRMED' && actual.state === desiredState) {
+        return { slot: actual, snapshot: readback, changed: true };
+      }
+    }
+    throw new PrimeRemoteError(`Requested ${slot.name} ${desiredState.toLowerCase()}, but readback is ${actual?.state?.toLowerCase() ?? 'unavailable'}; check the pedal before trying again`);
+  }
+
+  async activateSceneState(switchNumber, side, expectedRigId) {
+    if (!Number.isInteger(switchNumber) || switchNumber < 1 || switchNumber > 8) throw new PrimeRemoteError('Footswitch must be 1 through 8');
+    if (!['A', 'B'].includes(side)) throw new PrimeRemoteError('Scene state must be A or B');
+    const connection = await this.connect();
+    const rigId = expectedRigId || connection.rigId;
+    if (connection.rigId !== rigId) throw new PrimeRemoteError('Active rig changed before scene activation');
+    const path = '/Evil/Engine/FootSwitch';
+    const before = await this.properties(path);
+    const mode = numberValue(before[`ModeNew${switchNumber}`], 0);
+    const count = numberValue(before[`SceneNumberOfStates${switchNumber}`], 1);
+    if (mode !== 2) throw new PrimeRemoteError(`Switch ${switchNumber} is not configured as a scene switch`);
+    if (side === 'B' && count !== 2) throw new PrimeRemoteError(`Switch ${switchNumber} does not have a state B`);
+    if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed before scene activation; no command was sent');
+    await this.putProperties(path, {
+      [`SceneState${switchNumber}`]: side === 'A' ? 0 : 1,
+      [`SceneActive${switchNumber}`]: true,
+    });
+
+    let observed = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+      if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed during scene activation');
+      observed = await this.properties(path);
+      const stateMatches = numberValue(observed[`SceneState${switchNumber}`], -1) === (side === 'A' ? 0 : 1);
+      const lastScene = numberValue(observed.LastScene, -1);
+      const lastState = numberValue(observed.LastSceneState, -1);
+      const activeSwitches = Array.from({ length: 8 }, (_, index) => index + 1)
+        .filter((number) => observed[`SceneActive${number}`] === true);
+      const activeMatches = activeSwitches.length === 1 && activeSwitches[0] === switchNumber;
+      const lastPositionMatches = lastScene < 0 || (lastScene === switchNumber - 1 && lastState === (side === 'A' ? 0 : 1));
+      if (stateMatches && activeMatches && lastPositionMatches) {
+        return {
+          switchNumber,
+          side,
+          rigId,
+          confirmed: true,
+          evidence: lastScene < 0 ? 'scene-active-and-state-readback' : 'last-scene-and-state-readback',
+          ...(lastScene < 0 ? {} : { lastScene: { switchNumber: lastScene + 1, side: lastState === 0 ? 'A' : 'B' } }),
+        };
+      }
+    }
+    const stateValue = numberValue(observed?.[`SceneState${switchNumber}`], -1);
+    const activeValue = observed?.[`SceneActive${switchNumber}`];
+    const last = numberValue(observed?.LastScene, -1);
+    const lastSide = numberValue(observed?.LastSceneState, -1);
+    return {
+      switchNumber,
+      side,
+      rigId,
+      confirmed: false,
+      stateReadback: stateValue === (side === 'A' ? 0 : 1),
+      activeReadback: activeValue === true,
+      message: `Prime read back scene selection state=${stateValue}, active=${String(activeValue)}, lastScene=${last}, lastState=${lastSide}; active execution is unconfirmed and no retry was sent.`,
+    };
+  }
+
+  async pressFootswitch(switchNumber, expectedRigId) {
+    if (!Number.isInteger(switchNumber) || switchNumber < 1 || switchNumber > 8) throw new PrimeRemoteError('Footswitch must be 1 through 8');
+    const connection = await this.connect();
+    const rigId = expectedRigId || connection.rigId;
+    if (connection.rigId !== rigId) throw new PrimeRemoteError('Active rig changed before footswitch press');
+    const path = '/Evil/Engine/FootSwitch';
+    const before = await this.properties(path);
+    const mode = numberValue(before[`ModeNew${switchNumber}`], 0);
+    if (mode !== 2) throw new PrimeRemoteError(`Switch ${switchNumber} is assigned to ${stringValue(before[`Module${switchNumber}`]) || 'an effect'}, not a scene`);
+    const stateCount = numberValue(before[`SceneNumberOfStates${switchNumber}`], 1);
+    if (![1, 2].includes(stateCount)) throw new PrimeRemoteError(`Switch ${switchNumber} has an unsupported state count`);
+    if (await this.currentRigId() !== rigId) throw new PrimeRemoteError('Active rig changed before footswitch press; no command was sent');
+    const lastScene = numberValue(before.LastScene, -1);
+    const lastState = numberValue(before.LastSceneState, -1);
+    const currentState = lastScene === switchNumber - 1 && (lastState === 0 || lastState === 1)
+      ? lastState
+      : numberValue(before[`SceneState${switchNumber}`], 0);
+    const side = stateCount === 2 && currentState === 0 ? 'B' : 'A';
+    return this.activateSceneState(switchNumber, side, rigId);
   }
 
   async saveRig() {
@@ -287,15 +397,94 @@ function writeSceneState(values, scene, prefix, state) {
   }
 }
 
+function effectControlProperty(properties) {
+  for (const key of ['Bypass', 'Bypassed', 'IsBypassed']) {
+    if (typeof properties[key] === 'boolean') return { key, bypass: true };
+  }
+  const enabled = ['Enabled', 'Enable', 'On', 'Active'].filter((key) => typeof properties[key] === 'boolean');
+  return enabled.length === 1 ? { key: enabled[0], bypass: false } : null;
+}
+
+function readEffectState(properties) {
+  const control = effectControlProperty(properties);
+  if (!control) return { state: 'UNKNOWN', evidence: 'UNKNOWN' };
+  const value = properties[control.key];
+  return { state: control.bypass ? (value ? 'OFF' : 'ON') : (value ? 'ON' : 'OFF'), evidence: 'CONFIRMED' };
+}
+
 function normalizeBlockName(value) {
   return String(value ?? '').replaceAll('_', ' ').trim().replace(/\s+/g, ' ');
 }
 
-export function detectPitchSlots(snapshot) {
+export function detectEffectSwitchTargets(effects) {
+  const populated = (effects?.slots ?? [])
+    .filter((slot) => slot && slot.state !== 'EMPTY' && slot.name && !/^empty(?: slot)?$/i.test(slot.name))
+    .sort((left, right) => left.number - right.number);
+  const acousticSim = populated.find((slot) => /^acoust(?:ic)?\s*sim$/i.test(normalizeBlockName(slot.name)));
+  const firstDistortion = populated.find((slot) => /dist/i.test(normalizeBlockName(slot.name)));
+  if (!acousticSim) throw new PrimeRemoteError('Acoust Sim is not present in the active rig');
+  if (!firstDistortion) throw new PrimeRemoteError('No distortion pedal is present in the active rig');
+  return {
+    acousticSim: { slot: acousticSim.number, name: acousticSim.name },
+    firstDistortion: { slot: firstDistortion.number, name: firstDistortion.name },
+  };
+}
+
+function comparableSwitch(configuration) {
+  if (!configuration) return configuration;
+  const { activeState, a, b, ...stable } = configuration;
+  return stable.mode === 2 ? { ...stable, a, b } : stable;
+}
+
+export function equalSceneSwitch(left, right) {
+  return stableStringify(comparableSwitch(left)) === stableStringify(comparableSwitch(right));
+}
+
+export function equalSceneSnapshot(left, right) {
+  if (!left || !right || left.rigId !== right.rigId || left.firmware !== right.firmware) return false;
+  const switchNumbers = new Set([...Object.keys(left.switches ?? {}), ...Object.keys(right.switches ?? {})]);
+  return [...switchNumbers].every((number) => equalSceneSwitch(left.switches[number], right.switches[number]));
+}
+
+export function sceneSnapshotMismatch(expected, actual) {
+  if (!expected || !actual) return 'snapshot unavailable';
+  if (expected.rigId !== actual.rigId) return `rig ID expected ${expected.rigId}, received ${actual.rigId}`;
+  if (expected.firmware !== actual.firmware) return `firmware expected ${expected.firmware}, received ${actual.firmware}`;
+  for (let number = 1; number <= 8; number++) {
+    const expectedSwitch = comparableSwitch(expected.switches?.[number]);
+    const actualSwitch = comparableSwitch(actual.switches?.[number]);
+    if (stableStringify(expectedSwitch) === stableStringify(actualSwitch)) continue;
+    const keys = new Set([...Object.keys(expectedSwitch ?? {}), ...Object.keys(actualSwitch ?? {})]);
+    for (const key of keys) {
+      if (stableStringify(expectedSwitch?.[key]) !== stableStringify(actualSwitch?.[key])) {
+        return `switch ${number} ${key} expected ${JSON.stringify(expectedSwitch?.[key])}, received ${JSON.stringify(actualSwitch?.[key])}`;
+      }
+    }
+  }
+  return 'scene snapshot differed';
+}
+
+export function changedSceneSwitches(before, after) {
+  return Array.from({ length: 8 }, (_, index) => index + 1)
+    .filter((number) => !equalSceneSwitch(before.switches[number], after.switches[number]));
+}
+
+export function detectPitchSlots(snapshot, effects = null) {
   if (!snapshot || Object.keys(snapshot.switches ?? {}).length !== 8) throw new Error('A complete eight-switch snapshot is required');
+  if (Array.isArray(effects?.slots)) {
+    const findEffect = (name) => {
+      const matches = effects.slots.filter((slot) => normalizeBlockName(slot.name).toLowerCase() === name.toLowerCase());
+      if (matches.length !== 1) throw new Error(`${name} must appear exactly once in the active effect chain`);
+      return matches[0].number;
+    };
+    const dropTuneSlot = findEffect('Drop Tune');
+    const upTuneSlot = findEffect('Up Tune');
+    if (dropTuneSlot === upTuneSlot) throw new Error('Drop Tune and Up Tune must occupy separate effect slots');
+    return { dropTuneSlot, upTuneSlot };
+  }
   const findSlot = (expectedName) => {
     const slots = [];
-    for (let scene = 1; scene <= 6; scene++) {
+    for (const scene of PITCH_SCENE_SWITCHES) {
       const configuration = snapshot.switches[scene];
       for (const state of [configuration.a, configuration.b]) {
         const matches = state.blocks.filter((block) => normalizeBlockName(block.blockId).toLowerCase() === expectedName.toLowerCase());
@@ -312,15 +501,19 @@ export function detectPitchSlots(snapshot) {
   return { dropTuneSlot, upTuneSlot };
 }
 
-export function buildOverwrite(snapshot, playingRoot) {
+export function buildOverwrite(snapshot, playingRoot, effectTargets) {
   const { dropTuneSlot, upTuneSlot } = detectPitchSlots(snapshot);
   const root = NOTE_VALUES.get(String(playingRoot ?? '').replace('♯', '#'));
   if (root === undefined) throw new Error('Choose a valid playing root');
+  if (!effectTargets?.acousticSim?.name || !effectTargets?.firstDistortion?.name) {
+    throw new Error('Read Acoust Sim and the first distortion pedal from the active rig before preparing switches 4 and 8');
+  }
   const noteName = (offset) => NOTE_NAMES[((root + offset) % 12 + 12) % 12];
   const switches = { ...snapshot.switches };
-  for (let scene = 1; scene <= 6; scene++) {
+  for (let pairIndex = 0; pairIndex < PITCH_SCENE_SWITCHES.length; pairIndex++) {
+    const scene = PITCH_SCENE_SWITCHES[pairIndex];
     const current = snapshot.switches[scene];
-    const firstOffset = -5 + (scene - 1) * 2;
+    const firstOffset = -5 + pairIndex * 2;
     const label = `${noteName(firstOffset)}/${noteName(firstOffset + 1)}`;
     const configure = (state, offset) => {
       return {
@@ -345,8 +538,18 @@ export function buildOverwrite(snapshot, playingRoot) {
       userLabel: label,
       mode: 2,
       numberOfStates: 2,
-      a: { ...configure(current.a, firstOffset), label },
-      b: { ...configure(current.b, firstOffset + 1), label },
+      a: { ...configure(current.a, firstOffset), label, macroColour: 1 },
+      b: { ...configure(current.b, firstOffset + 1), label, macroColour: 2 },
+    };
+  }
+  for (const [number, effect] of [[4, effectTargets.acousticSim], [8, effectTargets.firstDistortion]]) {
+    switches[number] = {
+      ...snapshot.switches[number],
+      userLabel: effect.name,
+      mode: 0,
+      module: effect.name,
+      operation: 'On',
+      numberOfStates: 1,
     };
   }
   return { ...snapshot, switches };

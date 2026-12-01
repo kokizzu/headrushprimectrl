@@ -14,6 +14,12 @@ class PrimeWebRemoteTest {
     }
 
     @Test
+    fun `uses the verified Prime IP when Android cannot resolve its mdns hostname`() {
+        assertEquals(listOf("headrushprime.local", "192.168.1.202"), PrimeWebRemote.connectionCandidates("headrushprime.local"))
+        assertEquals(listOf("192.168.1.20"), PrimeWebRemote.connectionCandidates("192.168.1.20"))
+    }
+
+    @Test
     fun `rejects public addresses and URL paths`() {
         assertThrows(IllegalArgumentException::class.java) { PrimeWebRemote.normalizedHost("8.8.8.8") }
         assertThrows(IllegalArgumentException::class.java) { PrimeWebRemote.normalizedHost("192.168.1.20/admin") }

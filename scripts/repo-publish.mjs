@@ -31,6 +31,7 @@ const allowed = [
   'make/repo.mk',
   'make/web.mk',
   'scripts/android-install.mjs',
+  'scripts/android-verify-startup.mjs',
   'scripts/android-gradle.mjs',
   'scripts/prime-report.mjs',
   'scripts/repo-state.mjs',
@@ -40,6 +41,7 @@ const allowed = [
   'scripts/web-restart.mjs',
   'scripts/web-server.mjs',
   'scripts/web-test.mjs',
+  'scripts/web-operation.mjs',
   'web/app.css',
   'web/app.js',
   'web/backup-store.mjs',
@@ -119,7 +121,7 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Add Prime browser companion and tuner scenes']);
+  git(['commit', '-m', 'Fix Prime switch layout and live controls']);
   console.log('Committed validated controller source.');
 } else if (operation === 'push') {
   cleanCheck();

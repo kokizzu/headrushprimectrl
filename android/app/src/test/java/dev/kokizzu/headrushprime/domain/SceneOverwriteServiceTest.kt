@@ -11,6 +11,69 @@ import java.time.Instant
 
 class SceneOverwriteServiceTest {
     @Test
+    fun `effect latch readback verifies its assignment without inactive scene states`() = runTest {
+        val rig = FakeRig(original())
+        val backups = FakeBackups()
+        val service = SceneOverwriteService(rig, backups)
+        val (prepared, plan) = service.prepare(proposed())
+        assertEquals(SceneMaintenanceStatus.READY, prepared.status)
+        assertNotNull(plan)
+
+        val result = service.apply(plan!!)
+
+        assertEquals(SceneMaintenanceStatus.APPLIED, result.status)
+        assertEquals("Acoust Sim", rig.snapshot.switches.getValue(4).module)
+        assertEquals("D1 Dist", rig.snapshot.switches.getValue(8).module)
+    }
+
+    @Test
+    fun `identical snapshot reuses an existing backup`() = runTest {
+        val snapshot = original()
+        val backups = FakeBackups()
+        val existing = SceneBackup("same-backup", Instant.parse("2026-12-01T00:00:00Z"), snapshot)
+        assertTrue(backups.write(existing))
+        val rig = FakeRig(snapshot)
+        val service = SceneOverwriteService(rig, backups, newId = { "unexpected-new-backup" })
+
+        val (result, plan) = service.prepare(proposed())
+
+        assertEquals(SceneMaintenanceStatus.READY, result.status)
+        assertEquals("same-backup", plan?.backup?.id)
+        assertTrue(result.detail.contains("reused"))
+        assertEquals(1, backups.values.size)
+    }
+
+    @Test
+    fun `backup can be deleted by its stable id`() = runTest {
+        val backups = FakeBackups()
+        val backup = SceneBackup("delete-me", Instant.parse("2026-12-01T00:00:00Z"), original())
+        assertTrue(backups.write(backup))
+
+        assertTrue(backups.delete(backup.id))
+        assertNull(backups.read(backup.id))
+    }
+
+    @Test
+    fun `partial backup remains protected until the reviewed operation resumes successfully`() = runTest {
+        val backups = FakeBackups()
+        val rig = FakeRig(original())
+        val service = SceneOverwriteService(rig, backups)
+        val (_, plan) = service.prepare(proposed())
+        assertNotNull(plan)
+        rig.failSceneOnce = 3
+
+        val partial = service.apply(plan!!)
+
+        assertEquals(SceneMaintenanceStatus.WRITE_FAILED, partial.status)
+        assertFalse(backups.delete(partial.backupId!!))
+        assertTrue(backups.isProtected(partial.backupId))
+
+        assertEquals(SceneMaintenanceStatus.APPLIED, service.apply(plan).status)
+        assertFalse(backups.isProtected(partial.backupId))
+        assertTrue(backups.delete(partial.backupId))
+    }
+
+    @Test
     fun `backup write failure blocks every scene write`() = runTest {
         val rig = FakeRig(original())
         val backups = FakeBackups(failWrite = true)
@@ -24,7 +87,7 @@ class SceneOverwriteServiceTest {
     }
 
     @Test
-    fun `partial overwrite keeps backup and restores original six while preserving seven and eight`() = runTest {
+    fun `partial overwrite keeps backup and safely restores the complete original eight switches`() = runTest {
         val original = original()
         val rig = FakeRig(original)
         val backups = FakeBackups()
@@ -52,13 +115,31 @@ class SceneOverwriteServiceTest {
 
         val restored = service.restore(restorePlan)
         assertEquals(SceneMaintenanceStatus.RESTORED, restored.status)
-        assertEquals((1..6).toSet(), restored.verifiedScenes)
+        assertEquals((1..2).toSet(), restored.verifiedScenes)
         assertEquals(original, rig.snapshot)
         assertNotNull(backups.read("backup-1"))
     }
 
     @Test
-    fun `successful overwrite changes only switches one through six and verifies both states`() = runTest {
+    fun `partial overwrite safely resumes only after before and after states are read back`() = runTest {
+        val rig = FakeRig(original())
+        val service = SceneOverwriteService(rig, FakeBackups())
+        val (_, plan) = service.prepare(proposed())
+        assertNotNull(plan)
+        rig.failSceneOnce = 3
+
+        val firstAttempt = service.apply(plan!!)
+        assertEquals(SceneMaintenanceStatus.WRITE_FAILED, firstAttempt.status)
+        val resumed = service.apply(plan)
+
+        assertEquals(SceneMaintenanceStatus.APPLIED, resumed.status)
+        assertEquals((1..8).toSet(), resumed.verifiedScenes)
+        assertSceneAssignments(proposed(), rig.snapshot.switches)
+        assertEquals(listOf(1, 2, 3, 3, 4, 5, 6, 7, 8), rig.writes)
+    }
+
+    @Test
+    fun `successful overwrite applies the left 2x3 pitch map and effect latches on four and eight`() = runTest {
         val before = original()
         val rig = FakeRig(before)
         val service = SceneOverwriteService(rig, FakeBackups())
@@ -68,10 +149,14 @@ class SceneOverwriteServiceTest {
         val applied = service.apply(plan!!)
 
         assertEquals(SceneMaintenanceStatus.APPLIED, applied.status)
-        assertEquals((1..6).toSet(), applied.verifiedScenes)
-        assertEquals(before.switches[7], rig.snapshot.switches[7])
-        assertEquals(before.switches[8], rig.snapshot.switches[8])
-        for (scene in 1..6) assertEquals(proposed()[scene], rig.snapshot.switches[scene])
+        assertEquals((1..8).toSet(), applied.verifiedScenes)
+        assertEquals("D/D#", rig.snapshot.switches.getValue(1).userLabel)
+        assertEquals("F#/G", rig.snapshot.switches.getValue(3).userLabel)
+        assertEquals("Acoust Sim", rig.snapshot.switches.getValue(4).module)
+        assertEquals("G#/A", rig.snapshot.switches.getValue(5).userLabel)
+        assertEquals("C/C#", rig.snapshot.switches.getValue(7).userLabel)
+        assertEquals("D1 Dist", rig.snapshot.switches.getValue(8).module)
+        assertSceneAssignments(proposed(), rig.snapshot.switches)
     }
 
     @Test
@@ -127,13 +212,19 @@ class SceneOverwriteServiceTest {
     }
 
     private class FakeBackups(private val failWrite: Boolean = false) : SceneBackupStore {
-        private val values = mutableMapOf<String, SceneBackup>()
+        val values = mutableMapOf<String, SceneBackup>()
+        private val protected = mutableSetOf<String>()
         override suspend fun write(backup: SceneBackup): Boolean {
             if (failWrite) return false
             values[backup.id] = backup
             return true
         }
         override suspend fun read(id: String): SceneBackup? = values[id]
+        override suspend fun findIdentical(snapshot: RigSceneSnapshot): SceneBackup? = values.values.firstOrNull { it.snapshot == snapshot }
+        override suspend fun delete(id: String): Boolean = if (id in protected) false else values.remove(id) != null
+        override suspend fun protectForRecovery(id: String): Boolean = values.containsKey(id) && protected.add(id).let { true }
+        override suspend fun releaseRecoveryProtection(id: String): Boolean { protected.remove(id); return true }
+        fun isProtected(id: String): Boolean = id in protected
     }
 
     private class FakeRig(initial: RigSceneSnapshot) : SceneRigAccess {
@@ -148,7 +239,11 @@ class SceneOverwriteServiceTest {
                 failSceneOnce = null
                 return false
             }
-            snapshot = snapshot.copy(switches = snapshot.switches + (scene to configuration))
+            val readback = if (configuration.mode == 2) configuration else configuration.copy(
+                a = configuration.a.copy(label = configuration.userLabel),
+                b = configuration.b.copy(label = configuration.userLabel),
+            )
+            snapshot = snapshot.copy(switches = snapshot.switches + (scene to readback))
             return true
         }
         override suspend fun saveRig(): Boolean = true
@@ -166,22 +261,36 @@ class SceneOverwriteServiceTest {
                 operation = "",
                 numberOfStates = 2,
                 activeState = 0,
-                a = SceneStateConfig("Switch $switch A", listOf(SceneBlockAssignment(1, "pitch", "preset-a-$switch", SceneBlockMode.ON)), listOf(SceneMidiAction(1, 1, 0, 0, 40 + switch, 0)), "MIDI A", 1, 0, 0),
-                b = SceneStateConfig("Switch $switch B", listOf(SceneBlockAssignment(1, "pitch", "preset-b-$switch", SceneBlockMode.OFF)), listOf(SceneMidiAction(1, 1, 0, 0, 40 + switch, 127)), "MIDI B", 2, 0, 0),
+                a = SceneStateConfig("Switch $switch A", listOf(
+                    SceneBlockAssignment(1, "Drop Tune", "+ Down 5", SceneBlockMode.ON),
+                    SceneBlockAssignment(2, "Up Tune", "+ Up 2", SceneBlockMode.OFF),
+                    SceneBlockAssignment(3, "Acoust Sim", null, SceneBlockMode.OFF),
+                    SceneBlockAssignment(4, "D1 Dist", null, SceneBlockMode.OFF),
+                ), listOf(SceneMidiAction(1, 1, 0, 0, 40 + switch, 0)), "MIDI A", 1, 0, 0),
+                b = SceneStateConfig("Switch $switch B", listOf(
+                    SceneBlockAssignment(1, "Drop Tune", "+ Down 5", SceneBlockMode.ON),
+                    SceneBlockAssignment(2, "Up Tune", "+ Up 2", SceneBlockMode.OFF),
+                    SceneBlockAssignment(3, "Acoust Sim", null, SceneBlockMode.OFF),
+                    SceneBlockAssignment(4, "D1 Dist", null, SceneBlockMode.OFF),
+                ), listOf(SceneMidiAction(1, 1, 0, 0, 40 + switch, 127)), "MIDI B", 2, 0, 0),
             )
         },
     )
 
-    private fun proposed(): Map<Int, FootswitchSceneConfig> = (1..6).associateWith { switch ->
-        FootswitchSceneConfig(
-            userLabel = "Pitch $switch",
-            mode = 2,
-            module = "",
-            operation = "",
-            numberOfStates = 2,
-            activeState = 0,
-            a = SceneStateConfig("Pitch $switch A", listOf(SceneBlockAssignment(1, "pitch", "semitone-${switch * 2 - 1}", SceneBlockMode.ON)), listOf(SceneMidiAction(1, 1, 0, 0, 20 + switch, 0)), null, switch, 0, 0),
-            b = SceneStateConfig("Pitch $switch B", listOf(SceneBlockAssignment(1, "pitch", "semitone-${switch * 2}", SceneBlockMode.ON)), listOf(SceneMidiAction(1, 1, 0, 0, 20 + switch, 127)), null, switch, 0, 0),
-        )
+    private fun proposed(): Map<Int, FootswitchSceneConfig> = PitchScenePlanBuilder.build(original(), Note.G)
+
+    private fun assertSceneAssignments(expected: Map<Int, FootswitchSceneConfig>, actual: Map<Int, FootswitchSceneConfig>) {
+        for (switchNumber in 1..8) {
+            val planned = expected.getValue(switchNumber)
+            val readback = actual.getValue(switchNumber)
+            assertEquals(planned.userLabel, readback.userLabel)
+            assertEquals(planned.mode, readback.mode)
+            assertEquals(planned.module, readback.module)
+            assertEquals(planned.operation, readback.operation)
+            if (planned.mode == 2) {
+                assertEquals(planned.a, readback.a)
+                assertEquals(planned.b, readback.b)
+            }
+        }
     }
 }

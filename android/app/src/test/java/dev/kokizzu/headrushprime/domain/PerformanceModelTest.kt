@@ -11,19 +11,20 @@ class PerformanceModelTest {
     @Test
     fun `G reference maps all twelve roots to the specified scene sides`() {
         val expected = listOf(
-            5 to (6 to SceneSide.A), 6 to (6 to SceneSide.B),
-            -5 to (1 to SceneSide.A), -4 to (1 to SceneSide.B),
-            -3 to (2 to SceneSide.A), -2 to (2 to SceneSide.B),
-            -1 to (3 to SceneSide.A), 0 to (3 to SceneSide.B),
-            1 to (4 to SceneSide.A), 2 to (4 to SceneSide.B),
-            3 to (5 to SceneSide.A), 4 to (5 to SceneSide.B),
+            Triple(5, 6 to SceneSide.A, 7), Triple(6, 6 to SceneSide.B, 7),
+            Triple(-5, 1 to SceneSide.A, 1), Triple(-4, 1 to SceneSide.B, 1),
+            Triple(-3, 2 to SceneSide.A, 2), Triple(-2, 2 to SceneSide.B, 2),
+            Triple(-1, 3 to SceneSide.A, 3), Triple(0, 3 to SceneSide.B, 3),
+            Triple(1, 4 to SceneSide.A, 5), Triple(2, 4 to SceneSide.B, 5),
+            Triple(3, 5 to SceneSide.A, 6), Triple(4, 5 to SceneSide.B, 6),
         )
         Note.chromatic.forEachIndexed { index, note ->
             val target = recallTarget(note, Note.G)
-            val (offset, pair) = expected[index]
+            val (offset, pair, switchNumber) = expected[index]
             assertEquals(note.label, offset, target.offset)
             assertEquals(note.label, pair.first, target.scene)
             assertEquals(note.label, pair.second, target.side)
+            assertEquals(note.label, switchNumber, target.switchNumber)
         }
     }
 

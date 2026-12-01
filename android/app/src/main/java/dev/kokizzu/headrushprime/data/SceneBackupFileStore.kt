@@ -60,6 +60,52 @@ class SceneBackupFileStore(context: Context) : SceneBackupStore {
             ?.maxByOrNull { it.createdAt }
     }
 
+    override suspend fun findIdentical(snapshot: RigSceneSnapshot): SceneBackup? = withContext(Dispatchers.IO) {
+        if (!directory.isDirectory) return@withContext null
+        directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
+            ?.asSequence()
+            ?.mapNotNull { file -> runCatching { JSONObject(file.readText(Charsets.UTF_8)).toBackup() }.getOrNull() }
+            ?.filter { it.snapshot == snapshot }
+            ?.maxByOrNull { it.createdAt }
+    }
+
+    override suspend fun delete(id: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            require(id.matches(Regex("[A-Za-z0-9-]{1,80}")))
+            val target = File(directory, "$id.json")
+            val recoveryMarker = File(directory, "$id.recovery")
+            !recoveryMarker.exists() && (!target.exists() || target.delete())
+        }.getOrDefault(false)
+    }
+
+    override suspend fun protectForRecovery(id: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            require(id.matches(Regex("[A-Za-z0-9-]{1,80}")))
+            check(File(directory, "$id.json").isFile) { "Backup $id is missing" }
+            check(directory.exists() || directory.mkdirs())
+            val target = File(directory, "$id.recovery")
+            val temporary = File(directory, "$id.recovery.tmp")
+            FileOutputStream(temporary).use { stream ->
+                stream.write("$id\n".toByteArray(Charsets.UTF_8))
+                stream.fd.sync()
+            }
+            try {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    override suspend fun releaseRecoveryProtection(id: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            require(id.matches(Regex("[A-Za-z0-9-]{1,80}")))
+            val target = File(directory, "$id.recovery")
+            !target.exists() || target.delete()
+        }.getOrDefault(false)
+    }
+
     private fun SceneBackup.toJson() = JSONObject()
         .put("schema", 1)
         .put("id", id)

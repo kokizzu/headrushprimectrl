@@ -58,6 +58,10 @@ interface SceneBackupStore {
     suspend fun write(backup: SceneBackup): Boolean
     suspend fun read(id: String): SceneBackup?
     suspend fun latestForRig(rigId: String): SceneBackup? = null
+    suspend fun findIdentical(snapshot: RigSceneSnapshot): SceneBackup? = null
+    suspend fun delete(id: String): Boolean = false
+    suspend fun protectForRecovery(id: String): Boolean = false
+    suspend fun releaseRecoveryProtection(id: String): Boolean = false
 }
 
 enum class SceneMaintenanceStatus {
@@ -80,83 +84,32 @@ class SceneOverwriteService(
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
     suspend fun prepare(proposed: Map<Int, FootswitchSceneConfig>): Pair<SceneMaintenanceResult, SceneOverwritePlan?> {
-        if (proposed.keys != (1..6).toSet()) return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Provide both states for switches 1–6") to null
+        if (proposed.keys != (1..8).toSet()) return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Provide the pitch scenes and effect assignments for all eight switches") to null
         val rigId = rig.currentRigId() ?: return fail(SceneMaintenanceStatus.WRONG_RIG, "Active rig identity is unavailable") to null
         val before = rig.readScenes() ?: return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Scene assignments could not be read") to null
         if (before.rigId != rigId || before.switches.keys != (1..8).toSet()) {
             return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Expected one verified rig with all eight scene switches") to null
         }
-        val backup = SceneBackup(newId(), now(), before)
-        if (!backups.write(backup) || backups.read(backup.id) != backup) {
+        val existing = backups.findIdentical(before)
+        val backup = existing ?: SceneBackup(newId(), now(), before)
+        if (existing == null && !backups.write(backup)) {
+            return fail(SceneMaintenanceStatus.BACKUP_FAILED, "Backup could not be written; no rig writes were attempted", backup.id) to null
+        }
+        if (backups.read(backup.id) != backup) {
             return fail(SceneMaintenanceStatus.BACKUP_FAILED, "Backup did not reopen exactly; no rig writes were attempted", backup.id) to null
         }
-        if (rig.currentRigId() != rigId || rig.readScenes() != before) {
+        if (rig.currentRigId() != rigId || !sameSnapshot(rig.readScenes(), before)) {
             return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Rig changed while the backup was prepared", backup.id) to null
         }
         val expected = before.copy(switches = before.switches + proposed)
-        return SceneMaintenanceResult(SceneMaintenanceStatus.READY, backup.id, detail = "Backup reopened and the preview is current") to
+        val detail = if (existing == null) "Backup reopened and the preview is current" else "Identical backup reused and the preview is current"
+        return SceneMaintenanceResult(SceneMaintenanceStatus.READY, backup.id, detail = detail) to
             SceneOverwritePlan(backup, before, expected)
     }
 
     suspend fun apply(plan: SceneOverwritePlan): SceneMaintenanceResult {
-        val stored = backups.read(plan.backup.id)
-        if (stored != plan.backup) return fail(SceneMaintenanceStatus.BACKUP_FAILED, "The reviewed backup is missing or changed", plan.backup.id)
-        if (rig.currentRigId() != plan.before.rigId) return fail(SceneMaintenanceStatus.WRONG_RIG, "Active rig does not match the preview", plan.backup.id)
-        if (rig.readScenes() != plan.before) return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Rig changed after preview; prepare a new backup", plan.backup.id)
-
-        val written = linkedSetOf<Int>()
-        for (scene in 1..6) {
-            val expectedBeforeWrite = plan.before.copy(
-                switches = plan.before.switches + written.associateWith { plan.after.switches.getValue(it) },
-            )
-            if (rig.currentRigId() != plan.before.rigId || rig.readScenes() != expectedBeforeWrite) {
-                return SceneMaintenanceResult(
-                    SceneMaintenanceStatus.STALE_PREVIEW,
-                    plan.backup.id,
-                    completedWrites = written,
-                    verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-                    detail = "Rig changed during overwrite at switch $scene; backup retained",
-                )
-            }
-            if (!rig.writeScene(scene, plan.after.switches.getValue(scene))) {
-                return SceneMaintenanceResult(
-                    SceneMaintenanceStatus.WRITE_FAILED,
-                    plan.backup.id,
-                    completedWrites = written,
-                    verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-                    detail = "Write stopped at switch $scene; backup retained for restore",
-                )
-            }
-            written += scene
-        }
-        if (rig.currentRigId() != plan.before.rigId) {
-            return SceneMaintenanceResult(
-                SceneMaintenanceStatus.WRITE_FAILED,
-                plan.backup.id,
-                completedWrites = written,
-                verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-                detail = "Rig changed before save; backup retained",
-            )
-        }
-        if (!rig.saveRig()) return SceneMaintenanceResult(
-            SceneMaintenanceStatus.SAVE_FAILED,
-            plan.backup.id,
-            completedWrites = written,
-            verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-            detail = "Rig save failed; backup retained",
-        )
-        val readback = rig.readScenes()
-        return if (readback == plan.after && readback.switches[7] == plan.before.switches[7] && readback.switches[8] == plan.before.switches[8]) {
-            SceneMaintenanceResult(SceneMaintenanceStatus.APPLIED, plan.backup.id, written, written, "Switches 1–6 read back; 7–8 are unchanged")
-        } else {
-            SceneMaintenanceResult(
-                SceneMaintenanceStatus.VERIFY_FAILED,
-                plan.backup.id,
-                completedWrites = written,
-                verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-                detail = "Readback differed from preview; backup retained for restore",
-            )
-        }
+        val result = applyPlan(plan.backup, plan.before, plan.after, SceneMaintenanceStatus.APPLIED, "Pitch and effect assignments read back on switches 1–8")
+        return trackRecoveryBackup(plan.backup.id, result)
     }
 
     suspend fun prepareRestore(backupId: String, expectedRigId: String): Pair<SceneMaintenanceResult, SceneRestorePlan?> {
@@ -176,78 +129,14 @@ class SceneOverwriteService(
         if (backup.snapshot.switches.keys != (1..8).toSet()) {
             return fail(SceneMaintenanceStatus.BACKUP_FAILED, "Backup does not contain all eight scene switches", backupId) to null
         }
-        val expected = backup.snapshot.copy(switches = backup.snapshot.switches + (7..8).associateWith { beforeRestore.switches.getValue(it) })
+        val expected = backup.snapshot
         val plan = SceneRestorePlan(backup, beforeRestore, expected)
-        return SceneMaintenanceResult(SceneMaintenanceStatus.READY, backupId, detail = "Restore preview is current; switches 7–8 will be preserved") to plan
+        return SceneMaintenanceResult(SceneMaintenanceStatus.READY, backupId, detail = "Restore preview is current; only switch assignments that differ from the backup will be written") to plan
     }
 
     suspend fun restore(plan: SceneRestorePlan): SceneMaintenanceResult {
-        val backupId = plan.backup.id
-        if (backups.read(backupId) != plan.backup) {
-            return fail(SceneMaintenanceStatus.BACKUP_FAILED, "Backup is missing or changed", backupId)
-        }
-        if (plan.before.rigId != plan.backup.snapshot.rigId || plan.before.firmware != plan.backup.snapshot.firmware) {
-            return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Restore preview does not match the backup rig and firmware", backupId)
-        }
-        if (rig.currentRigId() != plan.before.rigId) {
-            return fail(SceneMaintenanceStatus.WRONG_RIG, "Active rig does not match the restore preview", backupId)
-        }
-        if (rig.readScenes() != plan.before) {
-            return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Rig changed after restore preview; prepare it again", backupId)
-        }
-        val restored = linkedSetOf<Int>()
-        for (scene in 1..6) {
-            val expectedBeforeWrite = plan.before.copy(
-                switches = plan.before.switches + restored.associateWith { plan.after.switches.getValue(it) },
-            )
-            if (rig.currentRigId() != plan.before.rigId || rig.readScenes() != expectedBeforeWrite) {
-                return SceneMaintenanceResult(
-                    SceneMaintenanceStatus.STALE_PREVIEW,
-                    backupId,
-                    completedWrites = restored,
-                    verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-                    detail = "Rig changed during restore at switch $scene; backup retained",
-                )
-            }
-            if (!rig.writeScene(scene, plan.after.switches.getValue(scene))) {
-                return SceneMaintenanceResult(
-                    SceneMaintenanceStatus.WRITE_FAILED,
-                    backupId,
-                    completedWrites = restored,
-                    verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-                    detail = "Restore stopped at switch $scene; backup retained",
-                )
-            }
-            restored += scene
-        }
-        if (rig.currentRigId() != plan.before.rigId) {
-            return SceneMaintenanceResult(
-                SceneMaintenanceStatus.WRITE_FAILED,
-                backupId,
-                completedWrites = restored,
-                verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-                detail = "Rig changed before restore save; backup retained",
-            )
-        }
-        if (!rig.saveRig()) return SceneMaintenanceResult(
-            SceneMaintenanceStatus.SAVE_FAILED,
-            backupId,
-            completedWrites = restored,
-            verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-            detail = "Restore save failed; backup retained",
-        )
-        val readback = rig.readScenes()
-        return if (readback == plan.after) {
-            SceneMaintenanceResult(SceneMaintenanceStatus.RESTORED, backupId, restored, restored, "Original states 1–6 restored; current 7–8 preserved")
-        } else {
-            SceneMaintenanceResult(
-                SceneMaintenanceStatus.VERIFY_FAILED,
-                backupId,
-                completedWrites = restored,
-                verifiedScenes = verifiedScenes(plan.after, plan.before.rigId),
-                detail = "Restore readback differed; backup retained",
-            )
-        }
+        val result = applyPlan(plan.backup, plan.before, plan.after, SceneMaintenanceStatus.RESTORED, "Saved backup read back on all changed switches")
+        return trackRecoveryBackup(plan.backup.id, result)
     }
 
     suspend fun restore(backupId: String, expectedRigId: String): SceneMaintenanceResult {
@@ -260,7 +149,135 @@ class SceneOverwriteService(
         if (actual.rigId != expectedRigId || actual.firmware != expected.firmware || rig.currentRigId() != expectedRigId) {
             return emptySet()
         }
-        return (1..6).filter { scene -> actual.switches[scene] == expected.switches[scene] }.toSet()
+        return (1..8).filter { scene -> sameSwitch(actual.switches[scene], expected.switches[scene]) }.toSet()
+    }
+
+    private suspend fun applyPlan(
+        backup: SceneBackup,
+        before: RigSceneSnapshot,
+        after: RigSceneSnapshot,
+        successStatus: SceneMaintenanceStatus,
+        successDetail: String,
+    ): SceneMaintenanceResult {
+        val backupId = backup.id
+        if (backups.read(backupId) != backup) return fail(SceneMaintenanceStatus.BACKUP_FAILED, "The reviewed backup is missing or changed", backupId)
+        if (before.rigId != backup.snapshot.rigId || before.firmware != backup.snapshot.firmware) {
+            return fail(SceneMaintenanceStatus.STALE_PREVIEW, "The reviewed plan does not match the backup rig and firmware", backupId)
+        }
+        if (rig.currentRigId() != before.rigId) return fail(SceneMaintenanceStatus.WRONG_RIG, "Active rig does not match the preview", backupId)
+        val changed = changedSwitches(before, after)
+        val current = rig.readScenes()
+            ?: return fail(SceneMaintenanceStatus.STALE_PREVIEW, "Scene readback is unavailable; backup retained", backupId)
+        val written = linkedSetOf<Int>()
+        for (switch in changed) {
+            when {
+                sameSwitch(current.switches[switch], after.switches[switch]) -> written += switch
+                sameSwitch(current.switches[switch], before.switches[switch]) -> Unit
+                else -> return SceneMaintenanceResult(
+                    SceneMaintenanceStatus.STALE_PREVIEW,
+                    backupId,
+                    completedWrites = written,
+                    verifiedScenes = verifiedScenes(after, before.rigId),
+                    detail = "Switch $switch is neither the reviewed before nor after state; stopped without another write. Restore the backup or prepare a new preview.",
+                )
+            }
+        }
+        if (!sameSnapshot(current, expectedAtProgress(before, after, written))) {
+            return SceneMaintenanceResult(
+                SceneMaintenanceStatus.STALE_PREVIEW,
+                backupId,
+                completedWrites = written,
+                verifiedScenes = verifiedScenes(after, before.rigId),
+                detail = "Rig changed outside the reviewed switch assignments; backup retained",
+            )
+        }
+        for (switch in changed) {
+            if (switch in written) continue
+            val expectedBeforeWrite = expectedAtProgress(before, after, written)
+            val beforeWrite = rig.readScenes()
+            if (rig.currentRigId() != before.rigId || !sameSnapshot(beforeWrite, expectedBeforeWrite)) {
+                return SceneMaintenanceResult(
+                    SceneMaintenanceStatus.STALE_PREVIEW,
+                    backupId,
+                    completedWrites = written,
+                    verifiedScenes = verifiedScenes(after, before.rigId),
+                    detail = "Rig changed at switch $switch; backup retained",
+                )
+            }
+            if (!rig.writeScene(switch, after.switches.getValue(switch))) {
+                return SceneMaintenanceResult(
+                    SceneMaintenanceStatus.WRITE_FAILED,
+                    backupId,
+                    completedWrites = written,
+                    verifiedScenes = verifiedScenes(after, before.rigId),
+                    detail = "Write stopped at switch $switch; backup retained. Safe resume will verify each state first.",
+                )
+            }
+            val readback = rig.readScenes()
+            val expectedAfterWrite = expectedAtProgress(before, after, written + switch)
+            if (!sameSnapshot(readback, expectedAfterWrite)) {
+                return SceneMaintenanceResult(
+                    SceneMaintenanceStatus.VERIFY_FAILED,
+                    backupId,
+                    completedWrites = written,
+                    verifiedScenes = verifiedScenes(after, before.rigId),
+                    detail = "Switch $switch readback differed from the reviewed change; backup retained. Resume will compare before/after states before writing again.",
+                )
+            }
+            written += switch
+        }
+        if (rig.currentRigId() != before.rigId) {
+            return SceneMaintenanceResult(SceneMaintenanceStatus.WRITE_FAILED, backupId, written, verifiedScenes(after, before.rigId), "Rig changed before save; backup retained")
+        }
+        if (changed.isNotEmpty() && !rig.saveRig()) {
+            return SceneMaintenanceResult(SceneMaintenanceStatus.SAVE_FAILED, backupId, written, verifiedScenes(after, before.rigId), "Rig save failed; backup retained")
+        }
+        val readback = rig.readScenes()
+        return if (sameSnapshot(readback, after)) {
+            SceneMaintenanceResult(successStatus, backupId, written, written, successDetail)
+        } else {
+            SceneMaintenanceResult(
+                SceneMaintenanceStatus.VERIFY_FAILED,
+                backupId,
+                completedWrites = written,
+                verifiedScenes = verifiedScenes(after, before.rigId),
+                detail = "Saved readback differed from preview; backup retained",
+            )
+        }
+    }
+
+    private suspend fun trackRecoveryBackup(backupId: String, result: SceneMaintenanceResult): SceneMaintenanceResult {
+        val protect = result.status in setOf(
+            SceneMaintenanceStatus.WRITE_FAILED,
+            SceneMaintenanceStatus.SAVE_FAILED,
+            SceneMaintenanceStatus.VERIFY_FAILED,
+        ) || (result.status == SceneMaintenanceStatus.STALE_PREVIEW && result.completedWrites.isNotEmpty())
+        val updated = if (protect) backups.protectForRecovery(backupId) else if (
+            result.status == SceneMaintenanceStatus.APPLIED || result.status == SceneMaintenanceStatus.RESTORED
+        ) backups.releaseRecoveryProtection(backupId) else true
+        return if (updated) result else result.copy(
+            detail = "${result.detail}; recovery protection could not be updated, so keep backup $backupId",
+        )
+    }
+
+    private fun changedSwitches(before: RigSceneSnapshot, after: RigSceneSnapshot): List<Int> =
+        (1..8).filter { switch -> !sameSwitch(before.switches[switch], after.switches[switch]) }
+
+    private fun expectedAtProgress(
+        before: RigSceneSnapshot,
+        after: RigSceneSnapshot,
+        written: Set<Int>,
+    ): RigSceneSnapshot = before.copy(switches = before.switches + written.associateWith { after.switches.getValue(it) })
+
+    private fun sameSnapshot(actual: RigSceneSnapshot?, expected: RigSceneSnapshot): Boolean =
+        actual != null && actual.rigId == expected.rigId && actual.rigName == expected.rigName && actual.firmware == expected.firmware &&
+            actual.switches.keys == expected.switches.keys && (1..8).all { sameSwitch(actual.switches[it], expected.switches[it]) }
+
+    private fun sameSwitch(actual: FootswitchSceneConfig?, expected: FootswitchSceneConfig?): Boolean {
+        if (actual == null || expected == null) return false
+        val sameAssignment = actual.copy(activeState = expected.activeState, a = expected.a, b = expected.b) == expected
+        val usesSceneStates = actual.mode == 2 && expected.mode == 2
+        return sameAssignment && (!usesSceneStates || (actual.a == expected.a && actual.b == expected.b))
     }
 
     private fun fail(status: SceneMaintenanceStatus, detail: String, backupId: String? = null) =

@@ -56,8 +56,11 @@ data class RecallTarget(
     val note: Note,
     val offset: Int,
     val scene: Int,
+    val switchNumber: Int,
     val side: SceneSide,
 )
+
+val PITCH_SCENE_SWITCHES = listOf(1, 2, 3, 5, 6, 7)
 
 enum class SceneSide(val stateValue: Int, val label: String) {
     A(0, "A"), B(1, "B");
@@ -79,6 +82,7 @@ fun recallTarget(target: Note, playingRoot: Note): RecallTarget {
         note = target,
         offset = offset,
         scene = zeroBased / 2 + 1,
+        switchNumber = PITCH_SCENE_SWITCHES[zeroBased / 2],
         side = if (zeroBased % 2 == 0) SceneSide.A else SceneSide.B,
     )
 }

@@ -2,6 +2,7 @@ package dev.kokizzu.headrushprime.remote
 
 import dev.kokizzu.headrushprime.domain.SlotEvidence
 import dev.kokizzu.headrushprime.domain.SceneBlockMode
+import dev.kokizzu.headrushprime.domain.SceneSide
 import dev.kokizzu.headrushprime.domain.SlotState
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -36,6 +37,18 @@ class PrimeRemoteClientTest {
         assertTrue(api.paths.contains("/Evil/Engine/Patch/Up_Tune"))
         assertTrue(api.paths.contains("/Evil/Engine/Patch/Unknown_FX"))
         assertTrue(api.paths.none { it.contains("/Scene") })
+    }
+
+    @Test
+    fun `explicit effect change writes requested state and verifies readback`() = runTest {
+        val api = FixtureApi()
+        val client = PrimeRemoteClient("headrushprime.local", api)
+
+        val snapshot = client.setEffectState(1, SlotState.OFF, "rig-1")
+
+        assertEquals(SlotState.OFF, snapshot.slots[0].state)
+        assertEquals(SlotEvidence.CONFIRMED, snapshot.slots[0].evidence)
+        assertEquals(false, api.data.getValue("/Evil/Engine/Patch/Drop_Tune")["On"])
     }
 
     @Test
@@ -107,6 +120,36 @@ class PrimeRemoteClientTest {
         assertEquals("Original MIDI B", written["State2SceneMIDIOut1"])
     }
 
+    @Test
+    fun `scene writer assigns effect latches on switches four and eight`() = runTest {
+        val api = FixtureApi()
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        val original = client.readScenes()!!.switches.getValue(4)
+        val proposed = original.copy(userLabel = "Acoust Sim", mode = 0, module = "Acoust Sim", operation = "On", numberOfStates = 1)
+
+        assertTrue(client.writeScene(4, proposed))
+
+        val written = api.data.getValue("/Evil/Engine/FootSwitch")
+        assertEquals(0, written["ModeNew4"])
+        assertEquals("Acoust Sim", written["Module4"])
+        assertEquals("On", written["Operation4"])
+        assertEquals("Acoust Sim", written["UserFootSwitchText4"])
+    }
+
+    @Test
+    fun `last scene feedback maps zero based scene seven to physical switch seven`() = runTest {
+        val api = FixtureApi()
+        api.data["/Evil/Engine/FootSwitch"] = api.data.getValue("/Evil/Engine/FootSwitch") + mapOf("LastScene" to 6, "LastSceneState" to 1)
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        client.connect()
+
+        val position = client.lastScenePosition()
+
+        assertEquals(7, position?.scene)
+        assertEquals(SceneSide.B, position?.state)
+        assertEquals("rig-1", position?.rigId)
+    }
+
     private class FixtureApi(
         deviceName: String = "HeadRush Prime",
         private val oneStateScene: Int? = null,
@@ -163,6 +206,8 @@ class PrimeRemoteClientTest {
                 put("Operation$scene", "")
                 put("SceneNumberOfStates$scene", if (scene == oneStateScene) 1 else 2)
                 put("SceneState$scene", 0)
+                put("LastScene", -1)
+                put("LastSceneState", 0)
                 for (second in listOf(false, true)) {
                     val prefix = if (second) "State2" else ""
                     put("${prefix}MacroColour$scene", if (second) 2 else 1)

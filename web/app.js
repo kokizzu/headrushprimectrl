@@ -23,15 +23,14 @@ const demoState = () => ({
   selectedSongId: 'demo-holy-holy',
   selectedRootIndex: 0,
   playingRoot: 'G',
-  channel: 1,
   host: 'headrushprime.local',
-  demoMode: true,
+  demoMode: false,
 });
 
 function loadState() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (saved && Array.isArray(saved.setlists)) return { ...demoState(), ...saved };
+    if (saved && Array.isArray(saved.setlists)) return { ...demoState(), ...saved, demoMode: false };
   } catch { /* Restore the starter setlist if browser storage is unavailable. */ }
   return demoState();
 }
@@ -39,11 +38,13 @@ function loadState() {
 const state = loadState();
 let primeConnection = null;
 let effectsSnapshot = null;
-let midiAccess = null;
-let midiOutput = null;
+let scenesSnapshot = null;
+const busyEffects = new Set();
+const busyFootswitches = new Set();
 let overwritePreview = null;
 let restorePreview = null;
 let backupRows = [];
+let restorePreviewVersion = 0;
 let setlistEditId = null;
 let songEditId = null;
 
@@ -76,8 +77,8 @@ function render() {
   renderRoots();
   renderPitchPads();
   renderEffects();
+  renderFootswitches();
   el('prime-host').value = state.host;
-  el('midi-channel').value = String(state.channel);
   el('device-title').textContent = primeConnection?.rigName || (state.demoMode ? 'Demo pedal · no device connected' : 'Connect to your Prime');
   el('device-detail').textContent = primeConnection
     ? `${primeConnection.deviceName} · firmware ${primeConnection.firmware || 'unknown'} · rig ${primeConnection.rigName}`
@@ -85,13 +86,12 @@ function render() {
   el('device-badge').textContent = primeConnection ? 'PRIME CONNECTED' : 'PRIME OFFLINE';
   el('device-badge').className = `badge ${primeConnection ? 'connected' : 'muted'}`;
   el('effects-rig').textContent = effectsSnapshot?.rigName ?? (state.demoMode ? 'Demo rig' : 'Not synced');
-  renderMidiOutputs();
 }
 
 function renderMode() {
   el('mode-badge').textContent = state.demoMode ? 'DEMO' : 'LIVE';
   el('mode-badge').className = `badge ${state.demoMode ? 'demo' : 'connected'}`;
-  el('mode-toggle').textContent = state.demoMode ? 'Leave demo' : 'Enter demo';
+  el('mode-toggle').textContent = state.demoMode ? 'Go live' : 'Demo mode';
 }
 
 function renderSetlists() {
@@ -137,8 +137,6 @@ function renderRoots() {
   const rootSelect = el('playing-root');
   rootSelect.innerHTML = NOTE_NAMES.map((note) => `<option value="${note}">${displayNote(note)}</option>`).join('');
   rootSelect.value = state.playingRoot;
-  el('midi-channel').innerHTML = Array.from({ length: 16 }, (_, index) => `<option value="${index + 1}">${index + 1}</option>`).join('');
-  el('midi-channel').value = String(state.channel);
   const song = selectedSong();
   el('selected-song-roots').innerHTML = song
     ? `<span>RECALL ROOT</span>${song.roots.map((root, index) => `<button class="root-chip ${state.selectedRootIndex === index ? 'active' : ''}" data-selected-root="${index}">${index + 1} · ${displayNote(root)}</button>`).join('')}`
@@ -151,7 +149,7 @@ function renderPitchPads() {
     return `<button class="pitch-pad" data-note="${note}" aria-label="Recall ${displayNote(note)}, ${formatOffset(target.offset)} semitones, scene ${target.scene}${target.side}">
       <span class="note">${displayNote(note)}</span>
       <span class="offset">${formatOffset(target.offset)}</span>
-      <span class="scene">Scene ${target.scene}${target.side}</span>
+      <span class="scene">Switch ${target.switchNumber} · ${target.side}</span>
     </button>`;
   }).join('');
 }
@@ -161,27 +159,31 @@ function renderEffects() {
   el('effect-slots').innerHTML = slots.map((slot) => {
     const stateLabel = slot.state === 'ON' ? 'ON' : slot.state === 'OFF' ? 'BYPASSED' : slot.state === 'EMPTY' ? 'EMPTY' : 'UNKNOWN';
     const className = slot.state.toLowerCase();
-    const canToggle = slot.state === 'ON' || slot.state === 'OFF';
-    return `<button class="effect-slot ${className}" data-slot="${slot.number}" ${canToggle ? '' : 'disabled'} aria-label="Effect slot ${slot.number}, ${escapeHtml(slot.name || stateLabel)}, ${stateLabel}">
+    const canToggle = (slot.state === 'ON' || slot.state === 'OFF') && !busyEffects.has(slot.number);
+    return `<button class="effect-slot ${className}" data-slot="${slot.number}" ${canToggle ? '' : 'disabled'} aria-pressed="${slot.state === 'ON'}" aria-label="Set effect slot ${slot.number}, ${escapeHtml(slot.name || stateLabel)}, ${stateLabel}">
       <span class="slot-number">SLOT ${String(slot.number).padStart(2, '0')}</span>
       <span class="slot-name">${escapeHtml(slot.name || (slot.state === 'UNKNOWN' ? 'Unread' : ''))}</span>
-      <span class="slot-state">${stateLabel}${slot.evidence === 'LAST_KNOWN' ? ' · LAST KNOWN' : ''}</span>
+      <span class="slot-state">${busyEffects.has(slot.number) ? 'UPDATING…' : stateLabel}${slot.evidence === 'LAST_KNOWN' ? ' · LAST KNOWN' : ''}</span>
     </button>`;
   }).join('');
 }
 
-function renderMidiOutputs() {
-  const select = el('midi-output');
-  const outputs = midiAccess ? [...midiAccess.outputs.values()] : [];
-  const currentId = midiOutput?.id ?? '';
-  select.innerHTML = outputs.length
-    ? outputs.map((output) => `<option value="${escapeHtml(output.id)}">${escapeHtml(output.name || `MIDI output ${output.id}`)}</option>`).join('')
-    : '<option value="">Not connected</option>';
-  if (outputs.some((output) => output.id === currentId)) select.value = currentId;
-  else if (outputs.length && !currentId) {
-    midiOutput = outputs[0];
-    select.value = midiOutput.id;
-  }
+function renderFootswitches() {
+  const demoNames = { 1: 'D/D#', 2: 'E/F', 3: 'F#/G', 4: 'Acoust Sim', 5: 'A#/B', 6: 'C/C#', 7: 'G#/A', 8: 'D1 Dist' };
+  el('footswitch-grid').innerHTML = Array.from({ length: 8 }, (_, index) => {
+    const number = index + 1;
+    const configuration = scenesSnapshot?.switches?.[number];
+    const isDemo = state.demoMode;
+    const isScene = isDemo ? ![4, 8].includes(number) : configuration?.mode === 2;
+    const moduleName = isDemo ? demoNames[number] : (isScene ? configuration?.userLabel || configuration?.module : configuration?.module) || 'Unassigned';
+    const effect = effectsSnapshot?.slots?.find((slot) => slot.name?.toLowerCase() === moduleName.toLowerCase());
+    const isToggle = isDemo ? !isScene : configuration?.mode === 0;
+    const canControl = isDemo || (isScene && !busyFootswitches.has(number)) || (isToggle && effect && ['ON', 'OFF'].includes(effect.state) && effect.evidence === 'CONFIRMED' && !busyFootswitches.has(number));
+    const action = busyFootswitches.has(number) ? 'Checking…' : isDemo ? (isScene ? 'Press scene' : 'Toggle effect') : isScene ? 'Press scene' : isToggle && effect ? (effect.state === 'ON' ? 'Turn off' : 'Turn on') : (configuration?.mode === 1 ? 'Hold mode' : 'Unavailable');
+    return `<button class="footswitch-button ${isScene ? 'scene-switch' : 'effect-switch'}" data-foot-switch="${number}" ${canControl ? '' : 'disabled'} aria-label="${isDemo ? 'Demo ' : ''}press footswitch ${number}, ${escapeHtml(moduleName)}">
+      <span class="footswitch-number">${number}</span><span class="footswitch-name">${escapeHtml(moduleName)}</span><span class="footswitch-action">${escapeHtml(action)}</span>
+    </button>`;
+  }).join('');
 }
 
 async function api(path, body) {
@@ -195,18 +197,29 @@ async function api(path, body) {
   return value;
 }
 
-async function connectPrime() {
+async function connectPrime({ automatic = false } = {}) {
   try {
     state.host = normalizeHost(el('prime-host').value);
     state.demoMode = false;
-    setNotice('Checking Prime Remote and reading the active rig…');
+    setNotice(automatic ? 'Trying to connect to Prime over Wi-Fi…' : 'Connecting to Prime and reading the active rig…');
     render();
     primeConnection = await api('/api/prime/connect', { host: state.host });
-    effectsSnapshot = null;
-    setNotice(`Connected to ${primeConnection.deviceName}; active rig: ${primeConnection.rigName}.`, 'success');
+    const [effectsResult, scenesResult] = await Promise.allSettled([
+      api('/api/prime/effects', { host: state.host }),
+      api('/api/prime/scenes', { host: state.host }),
+    ]);
+    effectsSnapshot = effectsResult.status === 'fulfilled' ? effectsResult.value : null;
+    scenesSnapshot = scenesResult.status === 'fulfilled' ? scenesResult.value : null;
+    const unread = [
+      effectsResult.status === 'rejected' ? `effects: ${effectsResult.reason.message}` : '',
+      scenesResult.status === 'rejected' ? `switches: ${scenesResult.reason.message}` : '',
+    ].filter(Boolean);
+    setNotice(`Connected to ${primeConnection.deviceName}; active rig: ${primeConnection.rigName}.${unread.length ? ` Could not read ${unread.join('; ')}.` : ''}`, unread.length ? 'error' : 'success');
     render();
   } catch (error) {
     primeConnection = null;
+    effectsSnapshot = null;
+    scenesSnapshot = null;
     setNotice(error.message, 'error');
     render();
   }
@@ -228,98 +241,25 @@ async function syncEffects() {
   }
 }
 
-async function connectMidi() {
-  try {
-    if (!navigator.requestMIDIAccess) throw new Error('This browser does not provide Web MIDI. Try Chrome or Edge for MIDI controls; Prime reads and setlists still work here.');
-    midiAccess = await navigator.requestMIDIAccess({ sysex: false });
-    midiAccess.addEventListener('statechange', renderMidiOutputs);
-    renderMidiOutputs();
-    if (!midiAccess.outputs.size) throw new Error('No MIDI output was detected. Connect a MIDI interface and reload the output list.');
-    midiOutput = midiAccess.outputs.get(el('midi-output').value) ?? [...midiAccess.outputs.values()][0];
-    el('midi-output').value = midiOutput.id;
-    setNotice(`MIDI output ready: ${midiOutput.name || 'unnamed device'}.`, 'success');
-  } catch (error) {
-    setNotice(error.message, 'error');
-  }
-}
-
-async function readPrimeState() {
-  const live = await api('/api/prime/state', { host: state.host });
-  primeConnection = live;
-  return live;
-}
-
-const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-async function activateScene(scene, side, rigId, sent) {
-  let before = await readPrimeState();
-  if (before.rigId !== rigId || (before.lastScene && before.lastScene.rigId !== rigId)) {
-    return { status: 'NEEDS_CALIBRATION', sent, message: 'The active rig changed; stopped without claiming the target.' };
-  }
-  if (before.lastScene?.scene === scene && before.lastScene.side === side) return { status: 'CONFIRMED', sent };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (await api('/api/prime/state', { host: state.host }).then((current) => current.rigId !== rigId).catch(() => true)) {
-      return { status: 'DISCONNECTED', sent, message: 'Connection changed during recall.' };
-    }
-    if (!midiOutput) return { status: 'DISCONNECTED', sent, message: 'MIDI output is no longer connected.' };
-    const statusByte = 0xb0 + Number(state.channel) - 1;
-    midiOutput.send([statusByte, 20 + scene, 127]);
-    sent += 1;
-    let observed = null;
-    let changedPosition = null;
-    for (let poll = 0; poll < 5; poll++) {
-      await wait(100);
-      try {
-        observed = await readPrimeState();
-      } catch {
-        return { status: 'DISCONNECTED', sent, message: 'Prime readback was lost during recall.' };
-      }
-      if (observed.rigId !== rigId) return { status: 'DISCONNECTED', sent, message: 'Active rig changed during recall.' };
-      const position = observed.lastScene;
-      if (position?.rigId === rigId && (position.scene !== before.lastScene?.scene || position.side !== before.lastScene?.side)) {
-        if (position.scene === scene && position.side === side) return { status: 'CONFIRMED', sent };
-        if (position.scene !== scene) return { status: 'NEEDS_CALIBRATION', sent, message: 'Unexpected scene feedback; stopped before another activation.' };
-        changedPosition = position;
-        break;
-      }
-    }
-    const position = observed?.lastScene;
-    if (!changedPosition) {
-      return { status: 'SENT', sent, message: 'MIDI was sent, but Prime did not confirm the scene state.' };
-    }
-    if (position.scene !== scene) return { status: 'NEEDS_CALIBRATION', sent, message: 'Unexpected scene feedback; stopped.' };
-    before = observed;
-  }
-  return { status: 'NEEDS_CALIBRATION', sent, message: 'Scene state could not be confirmed after two activations.' };
-}
-
 async function recall(note) {
   const target = recallTarget(note, state.playingRoot);
   if (state.demoMode) {
-    setNotice(`DEMO · ${displayNote(note)} would recall Scene ${target.scene}${target.side} (${formatOffset(target.offset)} semitones). No pedal command was sent.`);
+    setNotice(`DEMO · ${displayNote(note)} would recall switch ${target.switchNumber} state ${target.side} (${formatOffset(target.offset)} semitones). No pedal command was sent.`);
     return;
   }
-  if (!midiOutput) return setNotice('Connect a MIDI output before live recall.', 'error');
-  if (!primeConnection) return setNotice('Connect the Prime API first so scene feedback can confirm recall.', 'error');
-  let sent = 0;
   try {
-    setNotice(`Recalling ${displayNote(note)} · reading current scene state…`);
-    const initial = await readPrimeState();
-    if (!initial.lastScene) throw new Error('Prime did not report a stable scene position; no MIDI command was sent.');
-    const rigId = initial.rigId;
-    if (target.scene !== 3 || target.side !== 'B') {
-      const neutral = await activateScene(3, 'B', rigId, sent);
-      sent = neutral.sent;
-      if (neutral.status !== 'CONFIRMED') {
-        setNotice(neutral.message || 'Could not confirm neutral G; stopped before the target scene.', neutral.status === 'SENT' ? '' : 'error');
-        return;
-      }
-    }
-    const result = await activateScene(target.scene, target.side, rigId, sent);
-    const message = result.status === 'CONFIRMED'
-      ? `${displayNote(note)} confirmed · Scene ${target.scene}${target.side}.`
-      : result.message || 'Target state was not confirmed.';
-    setNotice(message, result.status === 'CONFIRMED' ? 'success' : result.status === 'SENT' ? '' : 'error');
+    if (!primeConnection) throw new Error('Connect to Prime over Wi-Fi before recalling a live pitch scene.');
+    setNotice(`Requesting ${displayNote(note)} on switch ${target.switchNumber} state ${target.side}…`);
+    const result = await api('/api/prime/scene/activate', {
+      host: state.host,
+      switchNumber: target.switchNumber,
+      side: target.side,
+      expectedRigId: primeConnection.rigId,
+    });
+    if (result.confirmed) setNotice(`${displayNote(note)} confirmed · switch ${target.switchNumber} state ${target.side}.`, 'success');
+    else setNotice(result.message || `${displayNote(note)} was selected, but scene activation is unconfirmed.`, 'error');
+    scenesSnapshot = await api('/api/prime/scenes', { host: state.host });
+    render();
   } catch (error) {
     setNotice(error.message, 'error');
   }
@@ -360,15 +300,19 @@ function parseRoots(value) {
 function renderPreview(element, preview, kind) {
   const title = kind === 'overwrite' ? 'Overwrite preview' : 'Restore preview';
   const lines = preview.changes.map((change) => kind === 'overwrite'
-    ? `<li>Switch ${change.scene} · ${escapeHtml(change.label)}: A ${escapeHtml(change.stateA)} · B ${escapeHtml(change.stateB)}</li>`
+    ? `<li>Switch ${change.scene} · ${escapeHtml(change.label)}${change.assignment ? `: ${escapeHtml(change.assignment)}` : `: A ${escapeHtml(change.stateA)} · B ${escapeHtml(change.stateB)}`}</li>`
     : `<li>Switch ${change.scene}: ${escapeHtml(change.label || 'restore original state')}</li>`).join('');
   const mapping = kind === 'overwrite' && preview.pitchSlots
-    ? `<p>Drop Tune slot ${preview.pitchSlots.dropTuneSlot} · Up Tune slot ${preview.pitchSlots.upTuneSlot} · playing root ${escapeHtml(displayNote(preview.playingRoot))}</p>`
+    ? `<p>Pitch switches ${escapeHtml((preview.switchNumbers || []).filter((number) => ![4, 8].includes(number)).join(', '))} · Drop Tune slot ${preview.pitchSlots.dropTuneSlot} · Up Tune slot ${preview.pitchSlots.upTuneSlot} · playing root ${escapeHtml(displayNote(preview.playingRoot))}</p><p>Switch 4 → ${escapeHtml(preview.effectTargets.acousticSim.name)} · switch 8 → ${escapeHtml(preview.effectTargets.firstDistortion.name)}. A green · B lime.</p>`
     : '';
+  const preserved = (preview.preservedSwitches || []).length
+    ? `<li>Unchanged switches: ${preview.preservedSwitches.join(', ')}</li>`
+    : '';
+  const count = preview.switchNumbers?.length ?? preview.changes.length;
   element.innerHTML = `<h4>${title} · ${escapeHtml(preview.rig.name)} · firmware ${escapeHtml(preview.rig.firmware || 'unknown')}</h4>
     ${mapping}<p>${escapeHtml(preview.message)}<br>Backup: <code>${escapeHtml(preview.backupId)}</code></p>
-    <ul>${lines}<li>Switches 7 and 8: preserved</li></ul>
-    <button class="primary-button" data-apply-operation="${escapeHtml(preview.operationId)}">${kind === 'overwrite' ? 'Apply and save these six switches' : 'Restore six original switches'}</button>`;
+    <ul>${lines}${preserved}</ul>
+    <button class="primary-button" data-apply-operation="${escapeHtml(preview.operationId)}">${kind === 'overwrite' ? `Apply ${count} reviewed switch changes` : `Restore ${count} changed switches`}</button>`;
   element.hidden = false;
 }
 
@@ -377,14 +321,25 @@ async function refreshBackups() {
     const result = await api('/api/backups');
     backupRows = result.backups;
     const select = el('backup-select');
+    const previousSelection = select.value;
     select.innerHTML = backupRows.length
-      ? backupRows.map((backup) => `<option value="${escapeHtml(backup.id)}">${escapeHtml(backup.createdAt.slice(0, 16).replace('T', ' '))} · ${escapeHtml(backup.rigName)} · ${escapeHtml(backup.firmware)}</option>`).join('')
+      ? backupRows.map((backup) => `<option value="${escapeHtml(backup.id)}">${escapeHtml(backup.createdAt.slice(0, 16).replace('T', ' '))} · ${escapeHtml(backup.rigName)} · ${escapeHtml(backup.firmware)}${backup.operationCount ? ` · ${backup.operationCount} operation${backup.operationCount === 1 ? '' : 's'}` : ''}</option>`).join('')
       : '<option value="">No backups yet</option>';
+    select.value = backupRows.some((backup) => backup.id === previousSelection) ? previousSelection : (backupRows[0]?.id ?? '');
+    const selected = backupRows.find((backup) => backup.id === select.value);
+    el('delete-backup').disabled = !selected?.canDelete;
+    el('delete-backup').title = selected && !selected.canDelete ? 'A partial or interrupted operation still needs this recovery backup' : '';
     const pending = el('pending-operations');
     pending.hidden = !result.pending.length;
-    pending.textContent = result.pending.length
-      ? `Pending reviewed operations: ${result.pending.map((item) => `${item.kind} ${item.id} (${item.status}, ${item.progress.length}/6 writes)`).join('; ')}. The backup is retained.`
+    pending.innerHTML = result.pending.length
+      ? `<strong>Reviewed operations needing attention</strong>${result.pending.map((item) => `<div class="pending-operation"><span>${escapeHtml(item.kind)} · ${escapeHtml(item.status)} · verified switches ${escapeHtml(item.progress.join(', ') || 'none')}${item.error ? ` · ${escapeHtml(item.error)}` : ''}</span><button class="small-button" data-resume-operation="${escapeHtml(item.id)}">Resume safely</button></div>`).join('')}<p>Resume rechecks every switch first. It writes only switches still matching the saved before-state; unknown states stop and keep the backup.</p>`
       : '';
+    if (select.value && previousSelection !== select.value) await prepareRestore();
+    if (!select.value) {
+      restorePreviewVersion++;
+      restorePreview = null;
+      el('restore-preview').hidden = true;
+    }
   } catch {
     // The UI still works in demo mode if the local bridge is offline.
   }
@@ -410,12 +365,19 @@ async function prepareOverwrite() {
 }
 
 async function prepareRestore() {
+  const requestVersion = ++restorePreviewVersion;
   try {
     state.host = normalizeHost(el('prime-host').value);
     const backupId = el('backup-select').value;
-    if (!backupId) throw new Error('Choose a saved backup first.');
-    setNotice('Checking backup rig, firmware, and current scene preview…');
-    restorePreview = await api('/api/restore/prepare', { host: state.host, backupId });
+    if (!backupId) {
+      restorePreview = null;
+      el('restore-preview').hidden = true;
+      return;
+    }
+    setNotice('Reviewing the selected backup against the current rig…');
+    const preview = await api('/api/restore/prepare', { host: state.host, backupId });
+    if (requestVersion !== restorePreviewVersion || el('backup-select').value !== backupId) return;
+    restorePreview = preview;
     renderPreview(el('restore-preview'), restorePreview, 'restore');
     setNotice(restorePreview.message, 'success');
   } catch (error) {
@@ -428,8 +390,8 @@ async function prepareRestore() {
 async function applyReviewedOperation(operationId, kind) {
   const preview = kind === 'overwrite' ? overwritePreview : restorePreview;
   if (!preview || preview.operationId !== operationId) return setNotice('The review is no longer current. Prepare a new preview.', 'error');
-  const action = kind === 'overwrite' ? 'write and save pitch assignments on switches 1–6' : 'restore the backed-up assignments on switches 1–6';
-  if (!window.confirm(`Confirm: ${action} on ${preview.rig.name}? Switches 7 and 8 are preserved. Backup ${preview.backupId} remains available.`)) return;
+  const action = kind === 'overwrite' ? 'apply the pitch and effect switch assignments' : 'restore the selected saved switch assignments';
+  if (!window.confirm(`Confirm: ${action} on ${preview.rig.name}? Switches ${preview.switchNumbers.join(', ') || 'none'} will be written. Backup ${preview.backupId} remains available.`)) return;
   try {
     setNotice('Applying the reviewed operation and verifying each switch…');
     const result = await api('/api/operations/apply', { host: state.host, operationId, confirm: operationId });
@@ -443,6 +405,112 @@ async function applyReviewedOperation(operationId, kind) {
   } catch (error) {
     setNotice(error.message, 'error');
     await refreshBackups();
+  }
+}
+
+async function deleteSelectedBackup() {
+  const backupId = el('backup-select').value;
+  const backup = backupRows.find((item) => item.id === backupId);
+  if (!backup) return setNotice('Choose a saved backup first.', 'error');
+  if (!backup.canDelete) return setNotice('This backup is retained for an interrupted or partial recovery.', 'error');
+  if (!window.confirm(`Delete backup ${backup.createdAt.slice(0, 16).replace('T', ' ')} for ${backup.rigName}? Completed operation records linked to it will also be removed.`)) return;
+  try {
+    const result = await api('/api/backups/delete', { backupId, confirm: backupId });
+    if (!result.deleted) throw new Error(result.reason || 'Backup could not be deleted');
+    overwritePreview = null;
+    restorePreview = null;
+    el('overwrite-preview').hidden = true;
+    el('restore-preview').hidden = true;
+    setNotice('Backup and its completed operation records were deleted.', 'success');
+    await refreshBackups();
+  } catch (error) {
+    setNotice(error.message, 'error');
+  }
+}
+
+async function resumeReviewedOperation(operationId) {
+  if (!window.confirm(`Resume operation ${operationId}? Prime will be read back first. Only exact reviewed states will be continued; unexpected states stop without another write. The backup is retained.`)) return;
+  try {
+    setNotice('Checking the live rig against the saved operation before continuing…');
+    const result = await api('/api/operations/apply', { host: state.host, operationId, confirm: operationId });
+    setNotice(result.message, 'success');
+    overwritePreview = null;
+    restorePreview = null;
+    el('overwrite-preview').hidden = true;
+    el('restore-preview').hidden = true;
+    await refreshBackups();
+    await syncEffects();
+    scenesSnapshot = await api('/api/prime/scenes', { host: state.host });
+    render();
+  } catch (error) {
+    setNotice(error.message, 'error');
+    await refreshBackups();
+  }
+}
+
+async function setEffectFromBrowser(slotNumber, desiredState, { footswitchNumber = null } = {}) {
+  if (state.demoMode) {
+    const slot = demoEffects[slotNumber - 1];
+    if (slot && ['ON', 'OFF'].includes(slot.state)) {
+      slot.state = desiredState;
+      renderEffects();
+    }
+    return setNotice(`DEMO · slot ${slotNumber} set ${desiredState}; no pedal command was sent.`);
+  }
+  if (!primeConnection) return setNotice('Connect Prime over Wi-Fi before changing an effect.', 'error');
+  busyEffects.add(slotNumber);
+  if (footswitchNumber !== null) busyFootswitches.add(footswitchNumber);
+  render();
+  try {
+    const result = await api('/api/prime/effects/set', {
+      host: state.host,
+      rigId: primeConnection.rigId,
+      slot: slotNumber,
+      state: desiredState,
+    });
+    effectsSnapshot = result.snapshot;
+    primeConnection = result.snapshot;
+    const stateName = desiredState === 'ON' ? 'on' : 'bypassed';
+    setNotice(`${result.slot.name} is ${stateName} · Prime readback confirmed it.`, 'success');
+  } catch (error) {
+    try { effectsSnapshot = await api('/api/prime/effects', { host: state.host }); } catch { /* Keep the last known state visible. */ }
+    setNotice(error.message, 'error');
+  } finally {
+    busyEffects.delete(slotNumber);
+    if (footswitchNumber !== null) busyFootswitches.delete(footswitchNumber);
+    render();
+  }
+}
+
+async function pressFootswitch(number) {
+  if (state.demoMode) return setNotice(`DEMO · footswitch ${number} would be pressed. No pedal command was sent.`);
+  const configuration = scenesSnapshot?.switches?.[number];
+  if (!configuration || !primeConnection) return setNotice('Connect and sync the Prime switches before pressing a switch.', 'error');
+  if (configuration.mode !== 2) {
+    if (configuration.mode !== 0) return setNotice(`Switch ${number} is in hold mode. The browser will not emulate a hold with an unverified command.`, 'error');
+    const effect = effectsSnapshot?.slots?.find((slot) => slot.name?.toLowerCase() === configuration.module.toLowerCase());
+    if (!effect || effect.evidence !== 'CONFIRMED' || !['ON', 'OFF'].includes(effect.state)) {
+      return setNotice(`Switch ${number} is assigned to ${configuration.module || 'an effect'}, but its current effect state is not confirmed.`, 'error');
+    }
+    return setEffectFromBrowser(effect.number, effect.state === 'ON' ? 'OFF' : 'ON', { footswitchNumber: number });
+  }
+
+  busyFootswitches.add(number);
+  render();
+  try {
+    const result = await api('/api/prime/footswitch/press', {
+      host: state.host,
+      rigId: primeConnection.rigId,
+      switchNumber: number,
+    });
+    if (result.confirmed) setNotice(`Prime confirmed switch ${number} state ${result.side}.`, 'success');
+    else setNotice(result.message || `Switch ${number} press is unconfirmed; no retry was sent.`, 'error');
+    scenesSnapshot = await api('/api/prime/scenes', { host: state.host });
+  } catch (error) {
+    setNotice(error.message, 'error');
+  } finally {
+    busyFootswitches.delete(number);
+    render();
   }
 }
 
@@ -533,15 +601,7 @@ el('playing-root').addEventListener('change', () => {
   state.playingRoot = el('playing-root').value;
   render();
 });
-el('midi-channel').addEventListener('change', () => {
-  state.channel = Number(el('midi-channel').value);
-  save();
-});
-el('midi-output').addEventListener('change', () => {
-  midiOutput = midiAccess?.outputs.get(el('midi-output').value) ?? null;
-});
 el('connect-prime').addEventListener('click', () => void connectPrime());
-el('connect-midi').addEventListener('click', () => void connectMidi());
 el('sync-effects').addEventListener('click', () => void syncEffects());
 el('open-editor').addEventListener('click', () => {
   try {
@@ -557,8 +617,10 @@ el('mode-toggle').addEventListener('click', () => {
   state.demoMode = !state.demoMode;
   primeConnection = null;
   effectsSnapshot = null;
+  scenesSnapshot = null;
   render();
-  setNotice(state.demoMode ? 'Demo mode is active. No pedal commands will be sent.' : 'Live mode selected. Connect the Prime and a MIDI output.');
+  if (state.demoMode) setNotice('Demo mode is active. No pedal commands will be sent.');
+  else void connectPrime();
 });
 el('effect-slots').addEventListener('click', (event) => {
   const button = event.target.closest('[data-slot]');
@@ -568,28 +630,29 @@ el('effect-slots').addEventListener('click', (event) => {
     const effect = demoEffects[slot - 1];
     effect.state = effect.state === 'ON' ? 'OFF' : 'ON';
     renderEffects();
-    return setNotice(`DEMO · slot ${slot} toggled locally. No MIDI command was sent.`);
+    return setNotice(`DEMO · slot ${slot} toggled locally. No pedal command was sent.`);
   }
   const effect = effectsSnapshot?.slots.find((item) => item.number === slot);
   if (!effect || effect.evidence !== 'CONFIRMED' || !['ON', 'OFF'].includes(effect.state)) return setNotice('Sync a confirmed populated slot before toggling it.', 'error');
-  if (!midiOutput) return setNotice('Connect a MIDI output before toggling effects.', 'error');
-  try {
-    midiOutput.send([0xb0 + Number(state.channel) - 1, 74 + slot, 127]);
-    effectsSnapshot.slots[slot - 1] = { ...effect, state: 'UNKNOWN', evidence: 'UNKNOWN' };
-    renderEffects();
-    setNotice(`Toggle sent to slot ${slot}. Sync effects to confirm its new state.`);
-  } catch (error) {
-    setNotice(`MIDI send failed: ${error.message}`, 'error');
-  }
+  void setEffectFromBrowser(slot, effect.state === 'ON' ? 'OFF' : 'ON');
+});
+el('footswitch-grid').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-foot-switch]');
+  if (button) void pressFootswitch(Number(button.dataset.footSwitch));
 });
 el('prepare-overwrite').addEventListener('click', () => void prepareOverwrite());
-el('prepare-restore').addEventListener('click', () => void prepareRestore());
+el('backup-select').addEventListener('change', () => void prepareRestore());
+el('delete-backup').addEventListener('click', () => void deleteSelectedBackup());
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-apply-operation]');
-  if (!button) return;
-  const kind = button.closest('#overwrite-preview') ? 'overwrite' : 'restore';
-  void applyReviewedOperation(button.dataset.applyOperation, kind);
+  if (button) {
+    const kind = button.closest('#overwrite-preview') ? 'overwrite' : 'restore';
+    void applyReviewedOperation(button.dataset.applyOperation, kind);
+  }
+  const resumeButton = event.target.closest('[data-resume-operation]');
+  if (resumeButton) void resumeReviewedOperation(resumeButton.dataset.resumeOperation);
 });
 
 render();
 void refreshBackups();
+if (!state.demoMode) void connectPrime({ automatic: true });

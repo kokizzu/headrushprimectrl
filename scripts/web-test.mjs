@@ -14,6 +14,7 @@ const checkedFiles = [
   'scripts/web-open.mjs',
   'scripts/web-restart.mjs',
   'scripts/prime-report.mjs',
+  'scripts/web-operation.mjs',
 ];
 
 for (const file of checkedFiles) {
@@ -54,11 +55,20 @@ try {
   assert.equal((await response.json()).ok, true);
   const page = await fetch(`http://127.0.0.1:${port}/`);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /Prime Controller/);
+  const html = await page.text();
+  assert.match(html, /Prime Controller/);
   const script = await fetch(`http://127.0.0.1:${port}/app.js`);
   assert.equal(script.status, 200);
-  assert.match(await script.text(), /requestMIDIAccess/);
-  console.log('Browser app and local API bridge start and serve successfully.');
+  const app = await script.text();
+  assert.doesNotMatch(app, /requestMIDIAccess|midiOutput/);
+  assert.match(app, /connectPrime\(\{ automatic: true \}\)/);
+  assert.match(app, /api\('\/api\/prime\/effects\/set'/);
+  assert.match(app, /api\('\/api\/prime\/scene\/activate'/);
+  assert.match(app, /api\('\/api\/prime\/footswitch\/press'/);
+  assert.match(html, /id="footswitch-grid"/);
+  assert.match(html, /id="delete-backup"/);
+  assert.doesNotMatch(html, /id="prepare-restore"|id="midi-output"|Connect MIDI/);
+  console.log('Browser app auto-connect, direct Wi-Fi controls, restore preview UI, and local API bridge passed.');
 } finally {
   server.kill('SIGTERM');
   await new Promise((resolve) => server.once('exit', resolve));

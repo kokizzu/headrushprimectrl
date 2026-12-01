@@ -80,10 +80,22 @@ export class BackupStore {
     const id = randomUUID();
     return this.transaction(() => {
       const snapshotHash = this.putPayload(snapshot);
+      const duplicate = this.db.prepare(`SELECT id, created_at, rig_id, rig_name, firmware, snapshot_hash
+        FROM backups WHERE rig_id = ? AND firmware = ? AND snapshot_hash = ? ORDER BY created_at DESC LIMIT 1`)
+        .get(snapshot.rigId, snapshot.firmware, snapshotHash);
+      if (duplicate) return {
+        id: duplicate.id,
+        createdAt: duplicate.created_at,
+        rigId: duplicate.rig_id,
+        rigName: duplicate.rig_name,
+        firmware: duplicate.firmware,
+        snapshotHash: duplicate.snapshot_hash,
+        reused: true,
+      };
       this.db.prepare(`INSERT INTO backups(id, created_at, rig_id, rig_name, firmware, snapshot_hash)
         VALUES (?, ?, ?, ?, ?, ?)`)
         .run(id, createdAt, snapshot.rigId, snapshot.rigName, snapshot.firmware, snapshotHash);
-      return { id, createdAt, rigId: snapshot.rigId, rigName: snapshot.rigName, firmware: snapshot.firmware, snapshotHash };
+      return { id, createdAt, rigId: snapshot.rigId, rigName: snapshot.rigName, firmware: snapshot.firmware, snapshotHash, reused: false };
     });
   }
 
@@ -105,15 +117,37 @@ export class BackupStore {
   }
 
   listBackups(limit = 50) {
-    return this.db.prepare(`SELECT id, created_at, rig_id, rig_name, firmware, snapshot_hash
-      FROM backups ORDER BY created_at DESC LIMIT ?`).all(limit).map((row) => ({
+    return this.db.prepare(`SELECT b.id, b.created_at, b.rig_id, b.rig_name, b.firmware, b.snapshot_hash,
+        COUNT(o.id) AS operation_count,
+        SUM(CASE WHEN o.status IN ('applying', 'interrupted', 'partial') THEN 1 ELSE 0 END) AS active_operation_count
+      FROM backups b LEFT JOIN operations o ON o.backup_id = b.id
+      GROUP BY b.id ORDER BY b.created_at DESC LIMIT ?`).all(limit).map((row) => ({
       id: row.id,
       createdAt: row.created_at,
       rigId: row.rig_id,
       rigName: row.rig_name,
       firmware: row.firmware,
       snapshotHash: row.snapshot_hash,
+      operationCount: Number(row.operation_count),
+      canDelete: Number(row.active_operation_count || 0) === 0,
     }));
+  }
+
+  deleteBackup(id) {
+    return this.transaction(() => {
+      const backup = this.db.prepare('SELECT id FROM backups WHERE id = ?').get(id);
+      if (!backup) return { deleted: false, reason: 'Backup was not found' };
+      const active = this.db.prepare(`SELECT status FROM operations WHERE backup_id = ?
+        AND status IN ('applying', 'interrupted', 'partial') LIMIT 1`).get(id);
+      if (active) return { deleted: false, reason: `Backup is needed by a ${active.status} operation` };
+
+      this.db.prepare('DELETE FROM operations WHERE backup_id = ?').run(id);
+      this.db.prepare('DELETE FROM backups WHERE id = ?').run(id);
+      this.db.exec(`DELETE FROM payloads
+        WHERE NOT EXISTS (SELECT 1 FROM backups WHERE backups.snapshot_hash = payloads.hash)
+          AND NOT EXISTS (SELECT 1 FROM operations WHERE operations.before_hash = payloads.hash OR operations.after_hash = payloads.hash)`);
+      return { deleted: true };
+    });
   }
 
   createOperation({ backupId, kind, rigId, firmware, before, after }) {
@@ -153,7 +187,7 @@ export class BackupStore {
 
   listPendingOperations() {
     return this.db.prepare(`SELECT id, backup_id, kind, rig_id, firmware, status, progress_json, error, created_at
-      FROM operations WHERE status IN ('prepared', 'applying', 'interrupted') ORDER BY created_at DESC`).all()
+      FROM operations WHERE status IN ('prepared', 'applying', 'interrupted', 'partial') ORDER BY created_at DESC`).all()
       .map((row) => ({
         id: row.id,
         backupId: row.backup_id,
