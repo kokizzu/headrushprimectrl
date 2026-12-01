@@ -20,6 +20,7 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Fix stale browser effect-switch actions: honor the displayed ON/OFF target, rely on Prime readback when hardware already reached that state, and color Turn on green / Turn off coral.
 - [x] Keep unapplied restore previews available for reuse without listing them as recovery work; hide their counts and summarize long mismatch JSON while retaining full details.
 - [x] Keep Android's brighter blue-gray and mint palette while matching the browser's left-aligned slot/name/state order; all three effect-tile lines fit and remain readable.
+- [x] After deleting a restore backup, immediately preview the next newest backup for that rig or report that none remains; cover fallback selection with a regression test.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 

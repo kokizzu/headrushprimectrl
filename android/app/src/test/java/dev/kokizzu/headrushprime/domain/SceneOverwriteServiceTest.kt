@@ -54,6 +54,24 @@ class SceneOverwriteServiceTest {
     }
 
     @Test
+    fun `deleting the newest backup leaves the next backup ready for preview`() = runTest {
+        val backups = FakeBackups()
+        val older = SceneBackup("older-backup", Instant.parse("2026-12-01T00:00:00Z"), original())
+        val newest = SceneBackup("newest-backup", Instant.parse("2026-12-02T00:00:00Z"), original())
+        assertTrue(backups.write(older))
+        assertTrue(backups.write(newest))
+
+        assertTrue(backups.delete(newest.id))
+        val nextBackup = backups.latestForRig("rig-a")
+        assertEquals(older.id, nextBackup?.id)
+        val (result, plan) = SceneOverwriteService(FakeRig(original()), backups)
+            .prepareRestore(nextBackup!!.id, "rig-a")
+
+        assertEquals(SceneMaintenanceStatus.READY, result.status)
+        assertEquals(older.id, plan?.backup?.id)
+    }
+
+    @Test
     fun `partial backup remains protected until the reviewed operation resumes successfully`() = runTest {
         val backups = FakeBackups()
         val rig = FakeRig(original())
@@ -220,6 +238,9 @@ class SceneOverwriteServiceTest {
             return true
         }
         override suspend fun read(id: String): SceneBackup? = values[id]
+        override suspend fun latestForRig(rigId: String): SceneBackup? = values.values
+            .filter { it.snapshot.rigId == rigId }
+            .maxByOrNull { it.createdAt }
         override suspend fun findIdentical(snapshot: RigSceneSnapshot): SceneBackup? = values.values.firstOrNull { it.snapshot == snapshot }
         override suspend fun delete(id: String): Boolean = if (id in protected) false else values.remove(id) != null
         override suspend fun protectForRecovery(id: String): Boolean = values.containsKey(id) && protected.add(id).let { true }

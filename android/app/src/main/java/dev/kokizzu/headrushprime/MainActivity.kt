@@ -650,15 +650,45 @@ private fun PrimeControllerApp(context: Context) {
                     if (maintenanceBusy) return@RestoreSceneDialog
                     maintenanceBusy = true
                     scope.launch {
+                        val deletedBackupId = plan.backup.id
                         try {
-                            check(sceneBackups.delete(plan.backup.id)) {
-                                "Backup ${plan.backup.id} is needed for recovery or could not be removed"
+                            check(sceneBackups.delete(deletedBackupId)) {
+                                "Backup $deletedBackupId is needed for recovery or could not be removed"
                             }
-                            restorePlan = null
-                            status = "Deleted scene backup ${plan.backup.id}"
-                            maintenanceStatus = status
                         } catch (error: Exception) {
                             maintenanceStatus = error.message ?: "Could not delete the selected backup"
+                            maintenanceBusy = false
+                            return@launch
+                        }
+
+                        restorePlan = null
+                        val deletedMessage = "Deleted scene backup $deletedBackupId"
+                        status = deletedMessage
+                        maintenanceStatus = deletedMessage
+                        try {
+                            val client = remoteClient
+                            val rigId = plan.backup.snapshot.rigId
+                            val nextBackup = sceneBackups.latestForRig(rigId)
+                            if (nextBackup == null) {
+                                status = "$deletedMessage · no other backup exists for this rig"
+                                maintenanceStatus = status
+                            } else if (client == null || demoMode) {
+                                status = "$deletedMessage · reconnect to check for another backup"
+                                maintenanceStatus = status
+                            } else {
+                                val (result, nextPlan) = SceneOverwriteService(client, sceneBackups).prepareRestore(nextBackup.id, rigId)
+                                if (nextPlan == null) {
+                                    status = "$deletedMessage · next restore preview unavailable: ${result.detail}"
+                                    maintenanceStatus = status
+                                } else {
+                                    restorePlan = nextPlan
+                                    status = "Restore preview ready · ${nextBackup.snapshot.rigName} · backup ${nextBackup.id}"
+                                    maintenanceStatus = result.detail
+                                }
+                            }
+                        } catch (error: Exception) {
+                            status = "$deletedMessage · next restore preview could not be prepared: ${error.message ?: "unknown error"}"
+                            maintenanceStatus = status
                         } finally {
                             maintenanceBusy = false
                         }

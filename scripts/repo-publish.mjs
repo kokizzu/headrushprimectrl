@@ -124,7 +124,7 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Fix browser recovery list and Android UI contrast']);
+  git(['commit', '-m', 'Refresh restore preview after backup deletion']);
   console.log('Committed validated controller source.');
 } else if (operation === 'push') {
   cleanCheck();
