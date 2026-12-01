@@ -272,6 +272,7 @@ select { accent-color: var(--accent); }
 .edit-dialog form { display: grid; gap: 8px; }
 .edit-dialog h2 { margin: 0 0 2px; font-size: 18px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 3px; }
+.song-dialog-actions #delete-song { margin-right: auto; color: var(--danger); border-color: rgba(242,141,145,.34); }
 
 @media (max-width: 1120px) {
   .performance-grid { grid-template-columns: 1fr; }

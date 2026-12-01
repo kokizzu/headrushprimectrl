@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,9 +53,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -264,23 +269,24 @@ private fun PrimeControllerApp(context: Context) {
                         SmallButton("+ Add", enabled = activeSetlist != null) { newSongOpen = true }
                     }
                     if (activeSetlist == null) {
-                        Text("Create a setlist to add songs.", color = SoftText, fontSize = 13.sp)
+                        Text("Create a setlist to add songs.", modifier = Modifier.weight(1f).fillMaxWidth(), color = SoftText, fontSize = 13.sp)
                     } else if (activeSetlist.songs.isEmpty()) {
-                        Text("This setlist is empty.", color = SoftText, fontSize = 13.sp)
+                        Text("This setlist is empty.", modifier = Modifier.weight(1f).fillMaxWidth(), color = SoftText, fontSize = 13.sp)
                     } else {
-                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            itemsIndexed(activeSetlist.songs, key = { _, song -> song.id }) { _, song ->
+                        LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            itemsIndexed(activeSetlist.songs, key = { _, song -> song.id }) { index, song ->
                                 SongRow(
                                     song = song,
                                     selected = song.id == state.selectedSongId,
+                                    canMoveUp = index > 0,
+                                    canMoveDown = index < activeSetlist.songs.lastIndex,
                                     onTap = { selectSongAndRecall(song) },
                                     onEdit = { songEditor = song },
-                                    onDelete = { songToDelete = song },
+                                    onMove = { delta -> update { PerformanceActions.moveSong(it, activeSetlist.id, song.id, delta) } },
                                 )
                             }
                         }
                     }
-                    Spacer(Modifier.weight(1f))
                     Button(onClick = { settingsOpen = true }, modifier = Modifier.fillMaxWidth().height(36.dp)) {
                         Text("Device settings")
                     }
@@ -467,6 +473,7 @@ private fun PrimeControllerApp(context: Context) {
             SongEditorDialog(
                 initial = songEditor,
                 onDismiss = { newSongOpen = false; songEditor = null },
+                onDelete = { songEditor?.let { songToDelete = it } },
                 onSave = { name, roots ->
                     activeSetlist?.let { setlist ->
                         update { current ->
@@ -484,8 +491,8 @@ private fun PrimeControllerApp(context: Context) {
             AlertDialog(
                 onDismissRequest = { songToDelete = null },
                 title = { Text("Delete song?") },
-                text = { Text("Remove ${song.name} from ${activeSetlist?.title ?: "this setlist"}?") },
-                confirmButton = { Button(onClick = { activeSetlist?.let { list -> update { PerformanceActions.deleteSong(it, list.id, song.id) } }; songToDelete = null }) { Text("Delete") } },
+                text = { Text("Remove ${song.name} from ${activeSetlist?.title ?: "this setlist"}? This cannot be undone. Unsaved edits will be discarded.") },
+                confirmButton = { Button(onClick = { activeSetlist?.let { list -> update { PerformanceActions.deleteSong(it, list.id, song.id) } }; songEditor = null; songToDelete = null }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A3944), contentColor = Color.White)) { Text("Delete") } },
                 dismissButton = { Button(onClick = { songToDelete = null }) { Text("Cancel") } },
             )
         }
@@ -735,13 +742,22 @@ private fun SetlistPicker(
 }
 
 @Composable
-private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun SongRow(
+    song: Song,
+    selected: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onTap: () -> Unit,
+    onEdit: () -> Unit,
+    onMove: (Int) -> Unit,
+) {
     val shape = RoundedCornerShape(8.dp)
     Row(
         Modifier.fillMaxWidth()
             .background(if (selected) Color(0xFF2B4947) else PanelRaised, shape)
             .border(2.dp, if (selected) Color(0xFF6DE0C4) else Color.Transparent, shape)
             .padding(start = 3.dp, end = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -753,15 +769,24 @@ private fun SongRow(song: Song, selected: Boolean, onTap: () -> Unit, onEdit: ()
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        TextButtonLabel("✎", "Edit ${song.name}", onEdit)
-        TextButtonLabel("×", "Delete ${song.name}", onDelete)
+        SongActionButton("▲", "Move ${song.name} up", enabled = canMoveUp) { onMove(-1) }
+        SongActionButton("▼", "Move ${song.name} down", enabled = canMoveDown) { onMove(1) }
+        SongActionButton("⋯", "Edit ${song.name}", onClick = onEdit)
     }
 }
 
 @Composable
-private fun TextButtonLabel(label: String, description: String, onClick: () -> Unit) {
-    Button(onClick = onClick, modifier = Modifier.sizeIn(minWidth = 36.dp, minHeight = 36.dp)) {
-        Text(label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+private fun SongActionButton(label: String, description: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(7.dp)
+    Box(
+        Modifier.size(36.dp)
+            .clip(shape)
+            .background(if (enabled) Color(0xFF435661) else Color(0xFF34434B))
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = description, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = if (enabled) Color.White else SoftText.copy(alpha = .45f), fontSize = 15.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1009,7 +1034,12 @@ private fun SetlistEditorDialog(initial: Setlist?, onDismiss: () -> Unit, onSave
 }
 
 @Composable
-private fun SongEditorDialog(initial: Song?, onDismiss: () -> Unit, onSave: (String, List<Note>) -> Unit) {
+private fun SongEditorDialog(
+    initial: Song?,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+    onSave: (String, List<Note>) -> Unit,
+) {
     var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
     val roots = remember(initial) { mutableStateListOf<Note>().apply { addAll(initial?.roots ?: listOf(Note.G)) } }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1024,13 +1054,20 @@ private fun SongEditorDialog(initial: Song?, onDismiss: () -> Unit, onSave: (Str
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("${index + 1}", color = SoftText, modifier = Modifier.width(20.dp))
                         RootSelect(root, onSelect = { roots[index] = it })
-                        SmallButton("↑", enabled = index > 0) { val old = roots[index - 1]; roots[index - 1] = roots[index]; roots[index] = old }
-                        SmallButton("↓", enabled = index < roots.lastIndex) { val old = roots[index + 1]; roots[index + 1] = roots[index]; roots[index] = old }
+                        SmallButton("▲", enabled = index > 0) { val old = roots[index - 1]; roots[index - 1] = roots[index]; roots[index] = old }
+                        SmallButton("▼", enabled = index < roots.lastIndex) { val old = roots[index + 1]; roots[index + 1] = roots[index]; roots[index] = old }
                         SmallButton("×", enabled = roots.size > 1) { if (roots.size > 1) roots.removeAt(index) }
                     }
                 }
                 SmallButton("+ Add root", enabled = roots.size < 3) { if (roots.size < 3) roots.add(Note.G) }
                 error?.let { Text(it, color = Color(0xFFFF8A80)) }
+                if (initial != null) {
+                    Button(
+                        onClick = onDelete,
+                        modifier = Modifier.height(36.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF59343A), contentColor = Color(0xFFFFB4B7)),
+                    ) { Text("Delete song…") }
+                }
             }
         },
         confirmButton = { Button(onClick = {

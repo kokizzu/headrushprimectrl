@@ -31,6 +31,7 @@ const allowed = [
   'make/repo.mk',
   'make/web.mk',
   'scripts/android-install.mjs',
+  'scripts/android-ui-snapshot.mjs',
   'scripts/android-verify-startup.mjs',
   'scripts/android-live-ui-verify.mjs',
   'scripts/android-gradle.mjs',
@@ -124,7 +125,7 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Highlight the selected song card']);
+  git(['commit', '-m', 'Align song editing and reorder controls']);
   console.log('Committed validated controller source.');
 } else if (operation === 'push') {
   cleanCheck();

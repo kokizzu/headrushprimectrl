@@ -13,6 +13,7 @@ const checkedFiles = [
   'web/prime-api.test.mjs',
   'scripts/web-server.mjs',
   'scripts/repo-publish.mjs',
+  'scripts/android-ui-snapshot.mjs',
   'scripts/web-open.mjs',
   'scripts/web-restart.mjs',
   'scripts/prime-report.mjs',
@@ -107,6 +108,7 @@ try {
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /Prime Controller/);
+  assert.match(html, /id="delete-song" type="button" hidden/);
   const script = await fetch(`http://127.0.0.1:${port}/app.js`);
   assert.equal(script.status, 200);
   const app = await script.text();
@@ -118,6 +120,9 @@ try {
   assert.match(app, /setEffectFromBrowser\(effect\.number, displayedEffectTarget/);
   assert.match(app, /result\.pending\.filter\(\(item\) => item\.status !== 'prepared' \|\| item\.progress\.length > 0\)/);
   assert.match(app, /function summarizeOperationError/);
+  assert.match(app, /function deleteEditedSong\(\)/);
+  assert.match(app, /el\('delete-song'\)\.hidden = !song/);
+  assert.match(app, /Unsaved edits will be discarded/);
   assert.doesNotMatch(app, /\$\{backup\.operationCount \? /);
   assert.match(app, /function refreshDeleteBackupControl/);
   assert.match(app, /backup\.hasPartialOperation/);

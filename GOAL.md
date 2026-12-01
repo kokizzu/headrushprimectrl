@@ -28,6 +28,7 @@ Build an installable, offline-first Android tablet controller for the full-size 
 - [x] Widen Android's song-list column and wrap titles to two lines with lighter type so longer song names remain visible.
 - [x] Highlight the selected target key and playing root on the browser pitch pads, and highlight the playing-root selector.
 - [x] Make the selected song card easy to distinguish with a bright mint border and glow in both browser and tablet clients.
+- [x] Keep song deletion inside edit dialogs with confirmation, add Android song reorder controls matching the browser, and keep Device settings directly below the song list while long lists scroll.
 
 ![Single-screen landscape design with the tablet setlist and a D-sharp song selected](design/tablet-landscape.png)
 

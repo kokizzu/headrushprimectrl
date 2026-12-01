@@ -315,7 +315,25 @@ function openSongDialog(song = null) {
   el('song-dialog-title').textContent = song ? 'Edit song' : 'Add song';
   el('song-name').value = song?.name ?? '';
   el('song-roots').value = song?.roots.join(' ') ?? '';
+  el('delete-song').hidden = !song;
   el('song-dialog').showModal();
+}
+
+function deleteEditedSong() {
+  const setlist = activeSetlist();
+  const song = setlist?.songs.find((item) => item.id === songEditId);
+  if (!setlist || !song) return;
+  if (!window.confirm(`Delete “${song.name}” from “${setlist.title}”? This cannot be undone. Unsaved edits will be discarded.`)) return;
+  setlist.songs = setlist.songs.filter((item) => item.id !== song.id);
+  if (state.selectedSongId === song.id) {
+    state.selectedSongId = null;
+    state.selectedRootIndex = 0;
+    state.selectedTargetNote = null;
+  }
+  songEditId = null;
+  el('song-dialog').close();
+  render();
+  setNotice(`Deleted “${song.name}”.`, 'success');
 }
 
 function normalizeRootEntry(value) {
@@ -613,6 +631,7 @@ el('setlist-form').addEventListener('submit', (event) => {
   render();
 });
 el('new-song').addEventListener('click', () => openSongDialog());
+el('delete-song').addEventListener('click', deleteEditedSong);
 el('song-roots').addEventListener('input', (event) => {
   const input = event.currentTarget;
   const original = input.value;
