@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -83,6 +84,7 @@ import dev.kokizzu.headrushprime.domain.SceneOverwritePlan
 import dev.kokizzu.headrushprime.domain.SceneOverwriteService
 import dev.kokizzu.headrushprime.domain.SceneRestorePlan
 import dev.kokizzu.headrushprime.domain.SceneStateReader
+import dev.kokizzu.headrushprime.domain.RigSceneSnapshot
 import dev.kokizzu.headrushprime.domain.Setlist
 import dev.kokizzu.headrushprime.domain.SlotEvidence
 import dev.kokizzu.headrushprime.domain.SlotState
@@ -111,6 +113,7 @@ private data class PrimeRemoteSession(
     val client: PrimeRemoteClient,
     val connection: PrimeConnection,
     val effects: EffectsSnapshot,
+    val scenes: RigSceneSnapshot?,
 )
 
 private suspend fun connectPrimeRemote(host: String): PrimeRemoteSession {
@@ -121,7 +124,8 @@ private suspend fun connectPrimeRemote(host: String): PrimeRemoteSession {
         try {
             val connection = client.connect()
             val effects = client.readEffects()
-            return PrimeRemoteSession(client, connection, effects)
+            val scenes = client.readScenes()
+            return PrimeRemoteSession(client, connection, effects, scenes)
         } catch (error: Exception) {
             client.disconnect()
             lastError = error
@@ -177,6 +181,8 @@ private fun PrimeControllerApp(context: Context) {
         var effects by remember {
             mutableStateOf(if (state.preferences.demoMode) demoEffectsSnapshot() else EffectsSnapshot())
         }
+        var scenes by remember { mutableStateOf<RigSceneSnapshot?>(null) }
+        var busyFootswitches by remember { mutableStateOf(emptySet<Int>()) }
         var remoteClient by remember { mutableStateOf<PrimeRemoteClient?>(null) }
         val midi = remember { AndroidMidiController(context.applicationContext) }
         val demoPrime = remember { DemoPrime() }
@@ -205,10 +211,12 @@ private fun PrimeControllerApp(context: Context) {
                 val session = connectPrimeRemote(state.preferences.primeHost)
                 remoteClient = session.client
                 effects = session.effects
-                status = "Prime Remote connected · ${session.connection.deviceName} ${session.connection.firmware} · ${session.effects.rigName} · ${session.client.host}"
+                scenes = session.scenes
+                status = "Prime Remote connected · ${session.connection.deviceName} ${session.connection.firmware} · ${session.effects.rigName} · ${session.client.host}${if (session.scenes == null) " · switches unread" else " · 8 switches synced"}"
                 Log.i("PrimeController", "Prime Remote startup connection confirmed: ${session.connection.deviceName}, firmware ${session.connection.firmware}, ${session.effects.slots.size} effect slots at ${session.client.host}")
             } catch (error: Exception) {
                 effects = if (state.preferences.demoMode) demoEffectsSnapshot() else EffectsSnapshot()
+                scenes = null
                 status = "Prime Remote connection failed: ${error.message ?: "unknown error"}"
                 Log.e("PrimeController", "Prime Remote startup connection failed: ${error.message ?: "unknown error"}", error)
             }
@@ -246,6 +254,71 @@ private fun PrimeControllerApp(context: Context) {
         fun selectSongAndRecall(song: Song) {
             update { PerformanceActions.selectSong(it, song.id) }
             performanceTap(song.roots.first())
+        }
+        fun pressFootswitch(number: Int, requestedEffectState: SlotState? = null) {
+            if (demoMode) {
+                status = "DEMO · footswitch $number would be pressed. No pedal command was sent."
+                return
+            }
+            val client = remoteClient
+            val snapshot = scenes
+            val configuration = snapshot?.switches?.get(number)
+            if (client == null || snapshot == null || configuration == null) {
+                status = "Connect and sync the Prime switches before pressing a footswitch."
+                return
+            }
+            if (number in busyFootswitches) return
+
+            if (configuration.mode == 2) {
+                busyFootswitches = busyFootswitches + number
+                scope.launch {
+                    status = "Pressing switch $number and checking Prime readback…"
+                    try {
+                        val result = client.pressFootswitch(number, snapshot.rigId)
+                        status = if (result.confirmed) "Prime confirmed switch $number · state read back" else result.message
+                        scenes = runCatching { client.readScenes() }.getOrNull()
+                    } catch (error: Exception) {
+                        status = "Switch $number press was not confirmed: ${error.message ?: "readback unavailable"}"
+                        scenes = runCatching { client.readScenes() }.getOrNull()
+                    } finally {
+                        busyFootswitches = busyFootswitches - number
+                    }
+                }
+                return
+            }
+
+            if (configuration.mode != 0) {
+                status = "Switch $number is in hold mode; Android will not emulate an unverified hold."
+                return
+            }
+            val effect = effects.slots.firstOrNull { it.name?.equals(configuration.module, ignoreCase = true) == true }
+            if (effect == null || effect.evidence != SlotEvidence.CONFIRMED || effect.state !in listOf(SlotState.ON, SlotState.OFF)) {
+                status = "Switch $number is assigned to ${configuration.module.ifBlank { "an effect" }}, but its current state is not confirmed. Sync effects before changing it."
+                return
+            }
+            val desired = requestedEffectState ?: if (effect.state == SlotState.ON) SlotState.OFF else SlotState.ON
+            if (desired !in listOf(SlotState.ON, SlotState.OFF)) {
+                status = "Switch $number has no confirmed ON/OFF action. Sync effects before changing it."
+                return
+            }
+            if (effects.rigId != snapshot.rigId) {
+                status = "The effect and switch snapshots are from different rigs. Sync again before pressing."
+                return
+            }
+            busyFootswitches = busyFootswitches + number
+            scope.launch {
+                status = "Setting ${effect.name ?: "effect ${effect.number}"} ${desired.name.lowercase()} and checking Prime readback…"
+                try {
+                    effects = client.setEffectState(effect.number, desired, snapshot.rigId)
+                    status = "${effect.name ?: "Effect ${effect.number}"} ${desired.name.lowercase()} · confirmed by Prime readback"
+                } catch (error: Exception) {
+                    val latest = runCatching { client.readEffects() }.getOrNull()
+                    if (latest?.rigId == snapshot.rigId) effects = latest
+                    status = "Effect switch $number change was not confirmed: ${error.message ?: "readback unavailable"}"
+                } finally {
+                    busyFootswitches = busyFootswitches - number
+                }
+            }
         }
 
         Surface(Modifier.fillMaxSize(), color = Ink) {
@@ -292,7 +365,7 @@ private fun PrimeControllerApp(context: Context) {
                     }
                 }
 
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Prime Controller", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         if (demoMode) StatusChip("DEMO MODE", Color(0xFFFFC857))
@@ -349,6 +422,14 @@ private fun PrimeControllerApp(context: Context) {
                     }
 
                     HorizontalDivider(color = Color(0xFF536570))
+                    FootswitchPanel(
+                        effects = effects,
+                        scenes = scenes,
+                        demoMode = demoMode,
+                        busySwitches = busyFootswitches,
+                        onPress = ::pressFootswitch,
+                    )
+                    HorizontalDivider(color = Color(0xFF536570))
                     Text("EFFECTS 1–14  ·  ${effects.rigName ?: if (demoMode) "Demo rig" else "not synced"}", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     effects.slots.chunked(7).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -391,26 +472,32 @@ private fun PrimeControllerApp(context: Context) {
                         Button(onClick = {
                             if (demoMode) {
                                 effects = demoEffectsSnapshot()
+                                scenes = null
                                 status = "Demo slots refreshed · last-known states"
                             } else {
                                 val client = remoteClient
                                 if (client == null) {
                                     effects = EffectsSnapshot()
+                                    scenes = null
                                     status = "Connect the read-only Prime Remote API in Device settings before syncing"
                                 } else scope.launch {
-                                    status = "Reading effect slots from HeadRush Remote…"
-                                    runCatching { client.readEffects() }
-                                        .onSuccess { snapshot ->
-                                            effects = snapshot
-                                            status = "Synced ${snapshot.rigName} · ${snapshot.deviceName} · ${snapshot.firmware}"
+                                    status = "Reading effects and footswitch assignments from HeadRush Remote…"
+                                    try {
+                                        effects = client.readEffects()
+                                        scenes = client.readScenes()
+                                        status = if (scenes == null) {
+                                            "Effects synced · Prime switch assignments are unread"
+                                        } else {
+                                            "Synced effects and 8 switches · ${effects.rigName} · ${effects.deviceName} · ${effects.firmware}"
                                         }
-                                        .onFailure { error ->
-                                            effects = EffectsSnapshot()
-                                            status = "Effect sync failed: ${error.message ?: "unknown error"}"
-                                        }
+                                    } catch (error: Exception) {
+                                        effects = EffectsSnapshot()
+                                        scenes = null
+                                        status = "Effect sync failed: ${error.message ?: "unknown error"}"
+                                    }
                                 }
                             }
-                        }, modifier = Modifier.weight(1f).height(36.dp)) { Text("Sync effects 1–14") }
+                        }, modifier = Modifier.weight(1f).height(36.dp)) { Text("Sync effects & switches") }
                         Button(onClick = {
                             overwritePlan = null
                             maintenanceStatus = ""
@@ -521,16 +608,22 @@ private fun PrimeControllerApp(context: Context) {
                     update { PerformanceActions.updatePreferences(it, prefs) }
                     if (wasDemo && !prefs.demoMode) {
                         effects = EffectsSnapshot()
+                        scenes = null
                         val client = remoteClient
                         if (client == null) status = "Demo disabled · connecting to HeadRush Prime Remote…"
                         else scope.launch {
                             status = "Reading the connected Prime rig…"
-                            runCatching { client.readEffects() }
-                                .onSuccess { snapshot -> effects = snapshot; status = "Prime Remote connected · ${snapshot.rigName} · effect states confirmed" }
+                            runCatching { client.readEffects() to client.readScenes() }
+                                .onSuccess { (effectSnapshot, sceneSnapshot) ->
+                                    effects = effectSnapshot
+                                    scenes = sceneSnapshot
+                                    status = "Prime Remote connected · ${effectSnapshot.rigName} · effects confirmed${if (sceneSnapshot == null) "; switches unread" else "; 8 switches synced"}"
+                                }
                                 .onFailure { error -> status = "Prime effect readback failed: ${error.message ?: "unknown error"}" }
                         }
                     } else if (!wasDemo && prefs.demoMode) {
                         effects = demoEffectsSnapshot()
+                        scenes = null
                         status = "DEMO · no pedal connected"
                     }
                 },
@@ -549,13 +642,16 @@ private fun PrimeControllerApp(context: Context) {
                         remoteClient?.disconnect()
                         remoteClient = null
                         effects = EffectsSnapshot()
+                        scenes = null
                         status = "Connecting to HeadRush Remote API…"
                         try {
                             val session = connectPrimeRemote(host)
                             remoteClient = session.client
                             effects = session.effects
-                            status = "Prime Remote connected · ${session.connection.deviceName} ${session.connection.firmware} · ${session.connection.rigName} · ${session.client.host}"
+                            scenes = session.scenes
+                            status = "Prime Remote connected · ${session.connection.deviceName} ${session.connection.firmware} · ${session.connection.rigName} · ${session.client.host}${if (session.scenes == null) " · switches unread" else " · 8 switches synced"}"
                         } catch (error: Exception) {
+                            scenes = null
                             status = "Remote API connection failed: ${error.message ?: "unknown error"}"
                         }
                     }
@@ -566,6 +662,7 @@ private fun PrimeControllerApp(context: Context) {
                     overwritePlan = null
                     restorePlan = null
                     effects = EffectsSnapshot()
+                    scenes = null
                     status = "HeadRush Remote disconnected · live effect state is unread"
                 },
                 onDismiss = { settingsOpen = false },
@@ -708,6 +805,104 @@ private fun PrimeControllerApp(context: Context) {
                 },
                 onDismiss = { restorePlan = null },
             )
+        }
+    }
+}
+
+@Composable
+private fun FootswitchPanel(
+    effects: EffectsSnapshot,
+    scenes: RigSceneSnapshot?,
+    demoMode: Boolean,
+    busySwitches: Set<Int>,
+    onPress: (Int, SlotState?) -> Unit,
+) {
+    val demoNames = mapOf(1 to "D/D#", 2 to "E/F", 3 to "F#/G", 4 to "Acoust Sim", 5 to "G#/A", 6 to "A#/B", 7 to "C/C#", 8 to "D1 Dist")
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("PRIME FOOTSWITCHES", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Text("Direct over Wi-Fi · no MIDI output", color = SoftText, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columnCount = when {
+                maxWidth >= 600.dp -> 4
+                maxWidth >= 320.dp -> 2
+                else -> 1
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                (1..8).toList().chunked(columnCount).forEach { switches ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                        switches.forEach { number ->
+                            val configuration = scenes?.switches?.get(number)
+                            val isScene = if (demoMode) number !in listOf(4, 8) else configuration?.mode == 2
+                            val moduleName = if (demoMode) {
+                                demoNames.getValue(number)
+                            } else if (isScene) {
+                                configuration?.userLabel?.ifBlank { configuration.module }?.ifBlank { "Unassigned" } ?: "Unassigned"
+                            } else {
+                                configuration?.module?.ifBlank { "Unassigned" } ?: "Unassigned"
+                            }
+                            val isToggle = if (demoMode) !isScene else configuration?.mode == 0
+                            val effect = if (isToggle) effects.slots.firstOrNull { it.name?.equals(moduleName, ignoreCase = true) == true } else null
+                            val desiredState = if (demoMode || effect?.evidence != SlotEvidence.CONFIRMED) null else when (effect.state) {
+                                SlotState.ON -> SlotState.OFF
+                                SlotState.OFF -> SlotState.ON
+                                else -> null
+                            }
+                            val busy = number in busySwitches
+                            val action = when {
+                                busy -> "Checking…"
+                                demoMode -> if (isScene) "Press scene" else "Toggle effect"
+                                isScene -> "Press scene"
+                                isToggle && desiredState == SlotState.ON -> "Turn on"
+                                isToggle && desiredState == SlotState.OFF -> "Turn off"
+                                configuration?.mode == 1 -> "Hold mode"
+                                else -> "Unavailable"
+                            }
+                            val enabled = demoMode || !busy && (isScene || isToggle && desiredState != null)
+                            val actionColor = when (desiredState) {
+                                SlotState.ON -> Color(0xFF91F2BE)
+                                SlotState.OFF -> Color(0xFFFFA1A8)
+                                else -> SoftText
+                            }
+                            val containerColor = when (desiredState) {
+                                SlotState.ON -> Color(0xFF285342)
+                                SlotState.OFF -> Color(0xFF59373D)
+                                else -> PanelRaised
+                            }
+                            Button(
+                                onClick = { onPress(number, desiredState) },
+                                modifier = Modifier.weight(1f).heightIn(min = 56.dp).semantics {
+                                    contentDescription = "Press footswitch $number, $moduleName, $action"
+                                },
+                                enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = containerColor,
+                                    contentColor = Color(0xFFF4F7F9),
+                                    disabledContainerColor = Panel,
+                                    disabledContentColor = SoftText,
+                                ),
+                            ) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        Modifier.size(28.dp).background(Ink, RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(number.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                                        Text(moduleName, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(action.uppercase(), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = actionColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                        repeat(columnCount - switches.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
         }
     }
 }

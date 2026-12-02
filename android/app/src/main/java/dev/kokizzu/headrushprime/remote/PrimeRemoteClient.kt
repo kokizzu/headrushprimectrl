@@ -251,6 +251,37 @@ class PrimeRemoteClient(
         ScenePosition(scene + 1, side, rigId)
     }
 
+    suspend fun pressFootswitch(switchNumber: Int, expectedRigId: String): SceneActivationFeedback = withContext(Dispatchers.IO) {
+        if (switchNumber !in 1..8) return@withContext SceneActivationFeedback(false, "Footswitch must be 1 through 8")
+        try {
+            val connection = connect()
+            if (connection.rigId != expectedRigId) throw PrimeRemoteException("Active rig changed before footswitch press")
+            val path = "/Evil/Engine/FootSwitch"
+            val before = api.properties(path)
+            val mode = before.intProperty("ModeNew$switchNumber", required = true) ?: 0
+            if (mode != 2) throw PrimeRemoteException("Switch $switchNumber is not configured as a scene switch")
+            val stateCount = before.intProperty("SceneNumberOfStates$switchNumber", required = true) ?: 1
+            if (stateCount !in 1..2) throw PrimeRemoteException("Switch $switchNumber has an unsupported scene state count")
+            if (currentRigId() != expectedRigId) throw PrimeRemoteException("Active rig changed before footswitch press; no command was sent")
+
+            val lastScene = before.intValue("LastScene") ?: -1
+            val lastSide = before.intValue("LastSceneState") ?: -1
+            val storedState = before.intProperty("SceneState$switchNumber", required = true) ?: 0
+            if (storedState !in 0..1) throw PrimeRemoteException("Switch $switchNumber has an unsupported remembered state")
+            val currentState = if (lastScene == switchNumber - 1 && lastSide in 0..1) lastSide else storedState
+            val sameSceneActive = if (lastScene == switchNumber - 1) {
+                lastSide == currentState
+            } else {
+                lastScene < 0 && before["SceneActive$switchNumber"] == true
+            }
+            val targetState = if (stateCount == 2 && sameSceneActive) 1 - currentState else storedState
+            val side = SceneSide.fromState(targetState) ?: throw PrimeRemoteException("Switch $switchNumber has no readable target state")
+            activateSceneState(switchNumber, side, expectedRigId)
+        } catch (error: Exception) {
+            SceneActivationFeedback(false, error.message ?: "Prime Remote footswitch press failed")
+        }
+    }
+
     override suspend fun activateSceneState(
         scene: Int,
         side: SceneSide,

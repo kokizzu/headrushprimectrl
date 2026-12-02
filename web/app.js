@@ -176,7 +176,7 @@ function renderEffects() {
 }
 
 function renderFootswitches() {
-  const demoNames = { 1: 'D/D#', 2: 'E/F', 3: 'F#/G', 4: 'Acoust Sim', 5: 'A#/B', 6: 'C/C#', 7: 'G#/A', 8: 'D1 Dist' };
+  const demoNames = { 1: 'D/D#', 2: 'E/F', 3: 'F#/G', 4: 'Acoust Sim', 5: 'G#/A', 6: 'A#/B', 7: 'C/C#', 8: 'D1 Dist' };
   el('footswitch-grid').innerHTML = Array.from({ length: 8 }, (_, index) => {
     const number = index + 1;
     const configuration = scenesSnapshot?.switches?.[number];

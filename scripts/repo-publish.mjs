@@ -126,8 +126,8 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Add idempotent Android setlist flow']);
-  console.log('Committed validated Android setlist automation.');
+  git(['commit', '-m', 'Add Android footswitch panel']);
+  console.log('Committed validated Android footswitch controls.');
 } else if (operation === 'push') {
   cleanCheck();
   if (git(['status', '--porcelain=v1', '--untracked-files=all'])) throw new Error('Working tree is not clean after commit; refusing to push');

@@ -275,6 +275,62 @@ class PrimeRemoteClientTest {
     }
 
     @Test
+    fun `footswitch press toggles the side when the same two-state scene is active`() = runTest {
+        val api = FixtureApi()
+        val path = "/Evil/Engine/FootSwitch"
+        api.data[path] = api.data.getValue(path) + mapOf(
+            "SceneActive1" to true,
+            "LastScene" to 0,
+            "LastSceneState" to 0,
+            "SceneState1" to 0,
+        )
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        client.connect()
+
+        val result = client.pressFootswitch(1, "rig-1")
+
+        assertTrue(result.confirmed)
+        assertEquals(1, api.data.getValue(path)["SceneState1"])
+        assertEquals(1, api.data.getValue(path)["LastSceneState"])
+    }
+
+    @Test
+    fun `footswitch press recalls remembered side when another scene is active`() = runTest {
+        val api = FixtureApi()
+        val path = "/Evil/Engine/FootSwitch"
+        api.data[path] = api.data.getValue(path) + mapOf(
+            "SceneState2" to 1,
+            "SceneActive1" to true,
+            "LastScene" to 0,
+            "LastSceneState" to 0,
+        )
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        client.connect()
+
+        val result = client.pressFootswitch(2, "rig-1")
+
+        assertTrue(result.confirmed)
+        assertEquals(1, api.data.getValue(path)["SceneState2"])
+        assertEquals(1, api.data.getValue(path)["LastScene"])
+        assertEquals(1, api.data.getValue(path)["LastSceneState"])
+    }
+
+    @Test
+    fun `footswitch press refuses to emulate an effect toggle as a scene`() = runTest {
+        val api = FixtureApi()
+        val path = "/Evil/Engine/FootSwitch"
+        api.data[path] = api.data.getValue(path) + mapOf("ModeNew4" to 0, "Module4" to "Acoust Sim")
+        val client = PrimeRemoteClient("headrushprime.local", api)
+        client.connect()
+
+        val result = client.pressFootswitch(4, "rig-1")
+
+        assertFalse(result.confirmed)
+        assertTrue(result.message.contains("not configured as a scene"))
+        assertTrue(api.events.isEmpty())
+    }
+
+    @Test
     fun `scene activation sends no write when the expected rig identity changed`() = runTest {
         val api = FixtureApi()
         val client = PrimeRemoteClient("headrushprime.local", api)
