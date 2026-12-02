@@ -1,4 +1,4 @@
-.PHONY: repo-state repo-stage repo-review repo-review-file repo-review-diff repo-review-critical repo-review-maintenance repo-review-automation repo-review-docs repo-review-make repo-review-android-ui repo-review-prime-api repo-review-browser repo-commit repo-push
+.PHONY: repo-state repo-stage repo-review repo-review-file repo-review-diff repo-review-critical repo-review-maintenance repo-review-automation repo-review-docs repo-review-make repo-review-android-ui repo-review-prime-api repo-review-browser repo-readme-screenshots repo-commit repo-push
 
 repo-state:
 	node scripts/repo-state.mjs
@@ -39,8 +39,11 @@ repo-review-prime-api:
 repo-review-browser:
 	node scripts/repo-publish.mjs review-files web/app.js web/prime-api.mjs web/prime-api.test.mjs
 
+repo-readme-screenshots: android-ui-snapshot
+	node scripts/readme-screenshots.mjs
+
 repo-commit:
-	node scripts/repo-publish.mjs commit
+	node scripts/repo-publish.mjs commit $(MSG)
 
 repo-push:
 	node scripts/repo-publish.mjs push

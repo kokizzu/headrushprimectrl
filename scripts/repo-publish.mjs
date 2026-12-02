@@ -6,6 +6,8 @@ const allowed = [
   'GOAL.md',
   'Makefile',
   'README.md',
+  'docs/images/android-controller.png',
+  'docs/images/web-controller.png',
   'android/build.gradle',
   'android/settings.gradle',
   'android/gradle.properties',
@@ -39,6 +41,7 @@ const allowed = [
   'scripts/prime-report.mjs',
   'scripts/repo-state.mjs',
   'scripts/repo-publish.mjs',
+  'scripts/readme-screenshots.mjs',
   'scripts/toolchain-report.mjs',
   'scripts/web-open.mjs',
   'scripts/web-restart.mjs',
@@ -126,8 +129,9 @@ if (operation === 'stage') {
   const names = verifyStagedPaths();
   cleanCheck();
   if (!names.length) throw new Error('No staged changes to commit');
-  git(['commit', '-m', 'Add Android footswitch panel']);
-  console.log('Committed validated Android footswitch controls.');
+  const message = process.argv.slice(3).join(' ').trim() || 'Document controller with Android and web screenshots';
+  git(['commit', '-m', message]);
+  console.log(`Committed ${names.length} validated project paths: ${message}`);
 } else if (operation === 'push') {
   cleanCheck();
   if (git(['status', '--porcelain=v1', '--untracked-files=all'])) throw new Error('Working tree is not clean after commit; refusing to push');

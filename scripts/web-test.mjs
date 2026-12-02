@@ -14,6 +14,7 @@ const checkedFiles = [
   'scripts/web-server.mjs',
   'scripts/repo-publish.mjs',
   'scripts/android-ui-snapshot.mjs',
+  'scripts/readme-screenshots.mjs',
   'scripts/android-setlist-ui-smoke.mjs',
   'scripts/web-open.mjs',
   'scripts/web-restart.mjs',

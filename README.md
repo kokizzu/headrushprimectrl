@@ -1,6 +1,18 @@
 # HeadRush Prime Controller
 
-An offline-first Android landscape controller and PC browser companion for setlists, song roots, pitch targets, and effect slots. The tablet or PC controls the Prime; the Prime remains the guitar audio processor.
+An offline-first remote controller for the full-size HeadRush Prime, with a native Android landscape app and a PC browser companion. Manage local setlists and song-specific roots, recall pitch scenes, and control effects and footswitches; the Prime remains the guitar audio processor.
+
+## Screenshots
+
+These screenshots show the controller while the Prime is offline. Footswitch and effect states become available after the controller connects to the pedal.
+
+### Android
+
+![HeadRush Prime Controller on Android, showing setlists, pitch pads, footswitches, and effects](docs/images/android-controller.png)
+
+### Web
+
+![HeadRush Prime Controller in a desktop browser](docs/images/web-controller.png)
 
 ## Build
 
@@ -26,7 +38,7 @@ The browser keeps setlists and songs in that browser's local storage. Its song e
 
 ## Tablet and pedal
 
-- The app opens in visibly labeled demo mode and automatically attempts a Prime Remote connection. Android tries `headrushprime.local`, then the currently verified private address `192.168.1.202` because the itel could not resolve mDNS. Update the host in Device settings if the Prime's address changes. Setlists, songs, ordered roots, selection, playing root, MIDI channel, and Prime host are stored locally. Editing or selecting setlists and songs sends no performance command.
+- The app opens in visibly labeled demo mode and automatically attempts a Prime Remote connection. Android tries `headrushprime.local` first; if mDNS fails, set the Prime's current private address in Device settings. Setlists, songs, ordered roots, selection, playing root, MIDI channel, and Prime host are stored locally. Editing or selecting setlists and songs sends no performance command.
 - Both clients provide song reorder controls. Song deletion is inside the song editor and asks for confirmation; on Android Device settings stays directly below the song list, which scrolls when it outgrows the available space.
 - Open **Device settings → Find MIDI**, select a detected device, choose a channel, and connect. It supports Android MIDI devices exposed over USB. USB host/OTG with a class-compliant DIN interface is also supported when Android exposes that interface as MIDI. Connecting does not send a performance command.
 - **Open Web Editor** opens the official HeadRush Remote page in the browser. Put the tablet and Prime on the same Wi-Fi, enable Remote on the Prime, then use `headrushprime.local` or its private Wi-Fi address. **Check** only reports whether that local host responds; it does not authenticate or identify a Prime.
@@ -48,7 +60,7 @@ Unapplied restore previews remain reusable for deduplication, but are not shown 
 
 ## Verification limits
 
-The Android unit suite passes, and `make web-test` passes 23/23 tests. On the connected full-size `HeadRush Prime_5520` running firmware `5.2.0.2a405ee`, the browser/API workflow read all 14 effect slots, confirmed D♯ recall on switch 1B (`+ Down 4`) and D on 1A (`+ Down 5`), and toggled Acoust Sim (slot 5) and D1 Dist (slot 6) with confirmed readback before restoring their original states. A reviewed overwrite of switches 1, 2, 3, 5, 6 and 7 was applied and read back, then restored from its backup and read back; switches 4 and 8 remained the effect latches.
+The Android unit suite passes, and `make web-test` passes. On the connected full-size `HeadRush Prime_5520` running firmware `5.2.0.2a405ee`, the browser/API workflow read all 14 effect slots, confirmed D♯ recall on switch 1B (`+ Down 4`) and D on 1A (`+ Down 5`), and toggled Acoust Sim (slot 5) and D1 Dist (slot 6) with confirmed readback before restoring their original states. A reviewed overwrite of switches 1, 2, 3, 5, 6 and 7 was applied and read back, then restored from its backup and read back; switches 4 and 8 remained the effect latches.
 
 The debug APK was rebuilt and installed on the connected itel. Its live screen connected to Prime Remote over Wi-Fi and displayed all fourteen slots with confirmed state labels. The direct USB cable exposed zero Android MIDI devices, so pitch recall used the Prime Remote connection. The Android UI recalled D♯ on 1B and D on 1A with the expected presets and confirmed Drop Tune ON / Up Tune OFF; Acoust Sim and D1 Dist were toggled and restored. The backup preview and delete confirmation were checked; the backup stayed intact and restore was canceled because the app could not prove that saved snapshot identical to the live assignments.
 

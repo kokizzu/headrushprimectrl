@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { inflateSync } from 'node:zlib';
 
 const localProperties = '/home/kyz/go/src/music_analyzer_obs_plugin/android/local.properties';
 const sdk = readFileSync(localProperties, 'utf8').match(/^sdk\.dir=(.+)$/m)?.[1];
@@ -32,18 +33,107 @@ await new Promise((resolve) => setTimeout(resolve, 300));
 const launch = spawnSync(adb, [...serial, 'shell', 'am', 'start', '-n', 'dev.kokizzu.headrushprime/.MainActivity'], { encoding: 'utf8' });
 if (launch.error) throw launch.error;
 if (launch.status !== 0) throw new Error((launch.stderr || 'Could not foreground Prime Controller').trim());
-await new Promise((resolve) => setTimeout(resolve, 1200));
+await new Promise((resolve) => setTimeout(resolve, 2500));
 
-function capture(filename) {
-  const result = spawnSync(adb, [...serial, 'exec-out', 'screencap', '-p'], {
-    encoding: null,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error((result.stderr || 'Could not capture the Android screen').toString().trim());
-  if (!Buffer.isBuffer(result.stdout) || result.stdout.length < 24) throw new Error('The itel did not return a valid screenshot');
-  writeFileSync(filename, result.stdout);
-  console.log(`Captured ${result.stdout.readUInt32BE(16)}×${result.stdout.readUInt32BE(20)} Android screen from ${device.details}: ${filename}`);
+function visiblePixelRatio(image) {
+  if (image.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('The itel did not return a PNG screenshot');
+  let width;
+  let height;
+  let bitDepth;
+  let colorType;
+  let interlace;
+  const compressed = [];
+  for (let offset = 8; offset + 12 <= image.length;) {
+    const length = image.readUInt32BE(offset);
+    const type = image.toString('ascii', offset + 4, offset + 8);
+    const data = image.subarray(offset + 8, offset + 8 + length);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+      interlace = data[12];
+    } else if (type === 'IDAT') {
+      compressed.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset += length + 12;
+  }
+
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
+  if (!width || !height || bitDepth !== 8 || !channels || interlace !== 0) {
+    throw new Error(`Unsupported Android PNG format: ${width}×${height}, depth ${bitDepth}, color type ${colorType}`);
+  }
+  const stride = width * channels;
+  const raw = inflateSync(Buffer.concat(compressed));
+  const previous = new Uint8Array(stride);
+  let cursor = 0;
+  let visible = 0;
+  let samples = 0;
+  const paeth = (a, b, c) => {
+    const estimate = a + b - c;
+    const da = Math.abs(estimate - a);
+    const db = Math.abs(estimate - b);
+    const dc = Math.abs(estimate - c);
+    return da <= db && da <= dc ? a : db <= dc ? b : c;
+  };
+
+  for (let y = 0; y < height; y++) {
+    const filter = raw[cursor++];
+    const row = new Uint8Array(stride);
+    for (let x = 0; x < stride; x++) {
+      const left = x >= channels ? row[x - channels] : 0;
+      const above = previous[x];
+      const upperLeft = x >= channels ? previous[x - channels] : 0;
+      const value = raw[cursor++];
+      let predictor = 0;
+      if (filter === 1) predictor = left;
+      else if (filter === 2) predictor = above;
+      else if (filter === 3) predictor = Math.floor((left + above) / 2);
+      else if (filter === 4) predictor = paeth(left, above, upperLeft);
+      else if (filter !== 0) throw new Error(`Unsupported Android PNG row filter: ${filter}`);
+      row[x] = (value + predictor) & 0xff;
+    }
+
+    if (y % 4 === 0) {
+      for (let x = 0; x < stride; x += channels * 4) {
+        const brightness = row[x] * 0.2126 + row[x + 1] * 0.7152 + row[x + 2] * 0.0722;
+        const alpha = channels === 4 ? row[x + 3] : 255;
+        if (alpha > 64 && brightness > 85) visible++;
+        samples++;
+      }
+    }
+    previous.set(row);
+  }
+  return visible / samples;
+}
+
+async function capture(filename, reopenOnBlank = false) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = spawnSync(adb, [...serial, 'exec-out', 'screencap', '-p'], {
+      encoding: null,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error((result.stderr || 'Could not capture the Android screen').toString().trim());
+    if (!Buffer.isBuffer(result.stdout) || result.stdout.length < 24) throw new Error('The itel did not return a valid screenshot');
+    const visible = visiblePixelRatio(result.stdout);
+    if (visible >= 0.01) {
+      writeFileSync(filename, result.stdout);
+      console.log(`Captured ${result.stdout.readUInt32BE(16)}×${result.stdout.readUInt32BE(20)} Android screen from ${device.details} (${(visible * 100).toFixed(1)}% visible content): ${filename}`);
+      return;
+    }
+    if (attempt < 2) {
+      if (reopenOnBlank) {
+        const reopen = spawnSync(adb, [...serial, 'shell', 'am', 'start', '-n', 'dev.kokizzu.headrushprime/.MainActivity'], { encoding: 'utf8' });
+        if (reopen.error) throw reopen.error;
+        if (reopen.status !== 0) throw new Error((reopen.stderr || 'Could not redraw Prime Controller').trim());
+      }
+      await new Promise((resolve) => setTimeout(resolve, 900));
+    }
+  }
+  throw new Error('The Android screen stayed blank after three captures');
 }
 
 function dumpUi() {
@@ -59,7 +149,7 @@ function dumpUi() {
 
 const outputDirectory = process.env.TMPDIR || '/tmp';
 const xml = dumpUi();
-capture(path.join(outputDirectory, 'headrushprimectrl-android-song-list.png'));
+await capture(path.join(outputDirectory, 'headrushprimectrl-android-song-list.png'), true);
 const nodes = [...xml.matchAll(/<node\b([^>]*)>/g)].map((match) => {
   const attributes = Object.fromEntries([...match[1].matchAll(/([\w:-]+)="([^"]*)"/g)].map((item) => [item[1], item[2]]));
   const bounds = attributes.bounds?.match(/^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/);
@@ -78,7 +168,7 @@ try {
   if (!editor.includes('Edit song') || !editor.includes('Delete song')) {
     throw new Error('The song editor did not expose its edit title and delete control');
   }
-  capture(path.join(outputDirectory, 'headrushprimectrl-android-song-edit.png'));
+  await capture(path.join(outputDirectory, 'headrushprimectrl-android-song-edit.png'));
 } finally {
   const back = spawnSync(adb, [...serial, 'shell', 'input', 'keyevent', 'KEYCODE_BACK'], { encoding: 'utf8' });
   if (back.error) throw back.error;
